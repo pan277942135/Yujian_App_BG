@@ -25,6 +25,9 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Set up Python deps for master analysis
+        run: python3 -m pip install --quiet numpy pillow
+
       - name: Source identity verification
         run: |
           echo "HEAD=$(git rev-parse HEAD)"
