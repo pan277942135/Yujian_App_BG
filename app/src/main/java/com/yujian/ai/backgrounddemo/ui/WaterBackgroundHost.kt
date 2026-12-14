@@ -62,6 +62,8 @@ fun WaterBackgroundHost(
     compareOriginalMaster: Boolean,
     resetEpoch: Int,
     telemetryRecorder: WaterLabTelemetryRecorder,
+    /** B07: when the V2 GLES renderer is active, suspend V1 animation/shader/bubble/telemetry work. */
+    suspended: Boolean = false,
     onAssetsReady: (GlobalWaterSceneAssets) -> Unit,
     onTelemetrySnapshot: (PerformanceSnapshot) -> Unit,
     onViewportChanged: (widthPx: Int, heightPx: Int, density: Float) -> Unit,
@@ -238,7 +240,11 @@ fun WaterBackgroundHost(
             compareOriginalMaster,
             shaderReady,
             viewport,
+            suspended,
         ) {
+            // B07: no dual-renderer execution. While V2 owns the screen, V1 stops its frame loop,
+            // bubble simulation, shader/telemetry updates entirely (static plate remains as backdrop).
+            if (suspended) return@LaunchedEffect
             if (!parameters.motionEnabled || compareOriginalMaster) {
                 val degradeLevel = telemetryRecorder.currentDegradationLevel()
                 val requestedCount = parameters.resolvedBubbleCount(activeTab)
@@ -354,7 +360,7 @@ fun WaterBackgroundHost(
                 loadedAssets.cleanPlateBitmap
             }
             val degradation = telemetryRecorder.currentDegradationLevel()
-            val supportsAgslEffect = !compareOriginalMaster &&
+            val supportsAgslEffect = !suspended && !compareOriginalMaster &&
                 degradation != DegradationLevel.STATIC_FALLBACK &&
                 apiLevel >= Build.VERSION_CODES.TIRAMISU &&
                 ((activeTab == WaterTabId.TAB02 && tab02Program != null &&
@@ -417,7 +423,7 @@ fun WaterBackgroundHost(
                 // Layer 2: Dynamic Canvas bubbles & API 24-32 optical fallback overlay
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     frameTick
-                    val currentBubbles = bubblePool.activeBubblesSnapshot()
+                    val currentBubbles = if (suspended) emptyList() else bubblePool.activeBubblesSnapshot()
                     with(renderer) {
                         drawOverlay(
                             viewport = viewport,

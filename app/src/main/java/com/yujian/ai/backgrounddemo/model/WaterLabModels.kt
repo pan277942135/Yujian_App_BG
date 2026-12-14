@@ -45,6 +45,21 @@ enum class Tab03Version(val label: String, val code: String) {
     V2("V2.0 真实三维", "TAB03_V2_GLES3_3D"),
 }
 
+/**
+ * R05-B07: actual effective renderer state. Distinguishes the user's selection from the path that
+ * is truly drawing, so HUD/Evidence never infer "V2 running" from a V2 toggle alone.
+ */
+enum class EffectiveRenderer(val code: String) {
+    MASTER_STATIC("MASTER_STATIC"),
+    TAB01_V1_CANVAS("TAB01_V1_CANVAS"),
+    TAB02_V1_AGSL("TAB02_V1_AGSL"),
+    TAB03_V1_AGSL("TAB03_V1_AGSL"),
+    TAB03_V2_INITIALIZING("TAB03_V2_INITIALIZING"),
+    TAB03_V2_ACTIVE("TAB03_V2_ACTIVE"),
+    TAB03_V2_FALLBACK("TAB03_V2_FALLBACK"),
+    RENDERER_ERROR("RENDERER_ERROR"),
+}
+
 /** Debug visualization mode for the V2 3D renderer. */
 enum class Water3DDebugMode(val code: Int, val label: String) {
     NEUTRAL(0, "正常"),

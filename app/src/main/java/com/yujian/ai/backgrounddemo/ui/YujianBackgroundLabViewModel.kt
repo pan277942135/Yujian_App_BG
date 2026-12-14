@@ -5,6 +5,7 @@ import com.yujian.ai.backgrounddemo.model.PerformanceSnapshot
 import com.yujian.ai.backgrounddemo.model.SeedMode
 import com.yujian.ai.backgrounddemo.model.Tab03Version
 import com.yujian.ai.backgrounddemo.model.Water3DDebugMode
+import com.yujian.ai.backgrounddemo.model.EffectiveRenderer
 import com.yujian.ai.backgrounddemo.model.WaterRenderParameters
 import com.yujian.ai.backgrounddemo.scene3d.WaterSceneParams
 import com.yujian.ai.backgrounddemo.model.WaterTabId
@@ -30,14 +31,21 @@ data class WaterLabUiState(
     val telemetry: PerformanceSnapshot = PerformanceSnapshot(),
     val lastExportResult: EvidenceExportResult? = null,
     val exportMessage: String? = null,
-    // V2.0 3D additions (Tab03 only)
-    val tab03Version: Tab03Version = Tab03Version.V1,
+    // V2.0 3D additions (Tab03 only) — B12: default to the V2 production path.
+    val tab03Version: Tab03Version = Tab03Version.V2,
     val v2DebugMode: Water3DDebugMode = Water3DDebugMode.NEUTRAL,
     val v2DriftEnabled: Boolean = true,
     val v2Ready: Boolean = false,
     val v2CpuSubmitMs: Float = 0f,
     val v2FirstFrameDrawn: Boolean = false,
     val v2SceneParams: WaterSceneParams = WaterSceneParams(),
+    // B07: selected vs actual renderer; quality is the truly effective tier.
+    val selectedRenderer: EffectiveRenderer = EffectiveRenderer.TAB02_V1_AGSL,
+    val actualRenderer: EffectiveRenderer = EffectiveRenderer.TAB02_V1_AGSL,
+    val fallbackReason: String? = null,
+    val actualQualityLevel: String = "Q0",
+    /** Seed epoch: increments whenever the seed actually changes, forcing V2 scene/wave/bubble reseed. */
+    val v2SeedEpoch: Int = 0,
 ) {
     val activeParameters: WaterRenderParameters
         get() = parametersByTab[activeTab] ?: WaterRenderParameters.defaultsFor(activeTab)
@@ -49,7 +57,20 @@ class YujianBackgroundLabViewModel : ViewModel() {
 
     fun selectTab(tab: WaterTabId) {
         _uiState.update { state ->
-            state.copy(activeTab = tab)
+            val selected = when (tab) {
+                WaterTabId.TAB01 -> EffectiveRenderer.TAB01_V1_CANVAS
+                WaterTabId.TAB02 -> EffectiveRenderer.TAB02_V1_AGSL
+                WaterTabId.TAB03 -> if (state.tab03Version == Tab03Version.V2)
+                    EffectiveRenderer.TAB03_V2_INITIALIZING else EffectiveRenderer.TAB03_V1_AGSL
+            }
+            state.copy(
+                activeTab = tab,
+                selectedRenderer = selected,
+                // Actual renderer follows selection only for V1 paths; V2 stays INITIALIZING until
+                // a real first frame is presented (onV2Ready), never inferred from selection.
+                actualRenderer = if (selected == EffectiveRenderer.TAB03_V2_INITIALIZING)
+                    EffectiveRenderer.TAB03_V2_INITIALIZING else selected,
+            )
         }
     }
 
@@ -67,27 +88,44 @@ class YujianBackgroundLabViewModel : ViewModel() {
         updateActiveParameters { it.copy(motionEnabled = !it.motionEnabled) }
     }
 
+    /**
+     * B12 Reset contract: reset clock (via resetEpoch -> host clock.reset), camera debug pose,
+     * wave/optics/bubble params, debug mode, user params, quality tier and seed epoch — all to the
+     * frozen V2 high-fidelity defaults, not just a partial parameter update.
+     */
     fun resetActiveTab() {
         _uiState.update { state ->
             val defaults = WaterRenderParameters.defaultsFor(state.activeTab)
+            val selected = when (state.activeTab) {
+                WaterTabId.TAB01 -> EffectiveRenderer.TAB01_V1_CANVAS
+                WaterTabId.TAB02 -> EffectiveRenderer.TAB02_V1_AGSL
+                WaterTabId.TAB03 -> if (state.tab03Version == Tab03Version.V2)
+                    EffectiveRenderer.TAB03_V2_INITIALIZING else EffectiveRenderer.TAB03_V1_AGSL
+            }
             state.copy(
                 parametersByTab = state.parametersByTab + (state.activeTab to defaults),
                 compareOriginalMaster = false,
                 resetEpoch = state.resetEpoch + 1,
+                v2SceneParams = WaterSceneParams(),
+                v2DebugMode = Water3DDebugMode.NEUTRAL,
+                v2DriftEnabled = true,
+                v2Ready = false,
+                v2FirstFrameDrawn = false,
+                actualQualityLevel = "Q0",
+                selectedRenderer = selected,
+                actualRenderer = selected,
             )
         }
     }
 
     fun toggleSeedMode() {
         _uiState.update { state ->
-            val next = if (state.seedMode == SeedMode.DETERMINISTIC) {
-                SeedMode.NORMAL
-            } else {
-                SeedMode.DETERMINISTIC
-            }
+            val next = if (state.seedMode == SeedMode.DETERMINISTIC) SeedMode.NORMAL else SeedMode.DETERMINISTIC
             state.copy(
                 seedMode = next,
                 resetEpoch = state.resetEpoch + 1,
+                // B12: seed change actually reseeds V2 scene/wave/bubbles via the host.
+                v2SeedEpoch = state.v2SeedEpoch + 1,
             )
         }
     }
@@ -121,7 +159,16 @@ class YujianBackgroundLabViewModel : ViewModel() {
     }
 
     fun setTab03Version(version: Tab03Version) {
-        _uiState.update { it.copy(tab03Version = version) }
+        _uiState.update { state ->
+            val selected = if (version == Tab03Version.V2)
+                EffectiveRenderer.TAB03_V2_INITIALIZING else EffectiveRenderer.TAB03_V1_AGSL
+            state.copy(
+                tab03Version = version,
+                selectedRenderer = selected,
+                actualRenderer = selected,
+                fallbackReason = null,
+            )
+        }
     }
 
     fun setV2DebugMode(mode: Water3DDebugMode) {
@@ -132,8 +179,21 @@ class YujianBackgroundLabViewModel : ViewModel() {
         _uiState.update { it.copy(v2DriftEnabled = enabled) }
     }
 
+    /** B07: only a real first-frame-presented signal promotes V2 from INITIALIZING to ACTIVE. */
     fun onV2Ready(ready: Boolean, detail: String) {
-        _uiState.update { it.copy(v2Ready = ready) }
+        _uiState.update { state ->
+            val actual = when {
+                ready -> EffectiveRenderer.TAB03_V2_ACTIVE
+                state.selectedRenderer == EffectiveRenderer.TAB03_V2_INITIALIZING ->
+                    EffectiveRenderer.TAB03_V2_FALLBACK
+                else -> state.actualRenderer
+            }
+            state.copy(
+                v2Ready = ready,
+                actualRenderer = actual,
+                fallbackReason = if (ready) null else detail.ifEmpty { "V2 init failed; compatible fallback" },
+            )
+        }
     }
 
     fun onV2FrameStats(cpuSubmitMs: Float, firstFrame: Boolean) {
@@ -142,11 +202,17 @@ class YujianBackgroundLabViewModel : ViewModel() {
         }
     }
 
+    /** B08: quality tier reported by the actual renderer, not the UI. */
+    fun onV2Quality(level: String) {
+        _uiState.update { it.copy(actualQualityLevel = level) }
+    }
+
     fun updateV2SceneParams(transform: (WaterSceneParams) -> WaterSceneParams) {
         _uiState.update { it.copy(v2SceneParams = transform(it.v2SceneParams)) }
     }
 
     fun resetV2SceneParams() {
-        _uiState.update { it.copy(v2SceneParams = WaterSceneParams(), v2DebugMode = Water3DDebugMode.NEUTRAL) }
+        // B12: delegate to the full reset so clock/camera/debug/quality are also restored.
+        resetActiveTab()
     }
 }

@@ -143,6 +143,11 @@ class YujianLabRobolectricTest {
         composeRule.onNodeWithTag("tab_03_button").assertIsDisplayed().performClick()
         composeRule.mainClock.advanceTimeByFrame()
 
+        // Tab03 defaults to the V2 production path (R05-B12); switch explicitly to V1 to walk the
+        // shared legacy control chain (V1 remains an explicit comparison option per the contract).
+        composeRule.onNodeWithTag("tab03_ver_V1").assertIsDisplayed().performClick()
+        composeRule.mainClock.advanceTimeByFrame()
+
         composeRule.onNodeWithTag("compare_master_toggle").assertIsDisplayed().performClick()
         composeRule.mainClock.advanceTimeByFrame()
         composeRule.onNodeWithTag("compare_master_toggle").performClick()

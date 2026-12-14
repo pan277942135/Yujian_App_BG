@@ -97,6 +97,10 @@ fun YujianBackgroundLabScreen(
                 viewportHeight = h
                 viewportDensity = d
             },
+            // B07: suspend the V1 renderer completely once V2 owns the screen.
+            suspended = state.activeTab == WaterTabId.TAB03 &&
+                state.tab03Version == Tab03Version.V2 &&
+                !state.compareOriginalMaster,
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -124,8 +128,10 @@ fun YujianBackgroundLabScreen(
                     bubbleDensity = state.activeParameters.bubbleDensity,
                 ),
                 paused = !state.activeParameters.motionEnabled,
-                onReady = { ready, _ -> viewModel.onV2Ready(ready, "") },
+                seedEpoch = state.v2SeedEpoch,
+                onReady = { ready, detail -> viewModel.onV2Ready(ready, detail) },
                 onFrameStats = { cpu, first -> viewModel.onV2FrameStats(cpu, first) },
+                onQuality = { level -> viewModel.onV2Quality(level) },
                 viewRef = { v2Host = it },
             )
         }
