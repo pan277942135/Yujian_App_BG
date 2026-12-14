@@ -9,7 +9,7 @@ on:
 jobs:
   build_and_verify:
     name: Build, Test, Lint & Package Background Demo APK
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout exact commit
@@ -23,6 +23,9 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up Android SDK command-line tools
+        uses: android-actions/setup-android@v3
 
       - name: Prepare Android SDK and CI debug signing
         run: |
