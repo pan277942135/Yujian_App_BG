@@ -127,6 +127,11 @@ fun WaterBackground3DHost(
             view.queueEvent {
                 params.applyTo(view.renderer3d.scene)
                 view.renderer3d.debugMode = debugMode
+                view.renderer3d.volumetricEnabled = params.volumetricEnabled
+                view.renderer3d.bubblesEnabled = params.bubblesEnabled
+                if (kotlin.math.abs(view.renderer3d.volumetricScale - params.volumetricScale) > 0.01f) {
+                    view.renderer3d.volumetricScale = params.volumetricScale
+                }
                 if (paused) view.renderer3d.scene.clock.pause(System.nanoTime())
                 else view.renderer3d.scene.clock.resume(System.nanoTime())
             }

@@ -36,7 +36,7 @@ data class WaterSceneParams(
         scene.volumetricEnabled = volumetricEnabled
         scene.volumetricStrength = volumetricStrength.coerceIn(0f, 2f)
         scene.volumetricSteps = volumetricSteps.coerceIn(2, 32)
-        bubbleDensity // consumed in Round03 bubble system
-        bubblesEnabled
+        scene.bubbleDensity = (bubbleDensity * 30f).coerceIn(0f, 40f)
+        scene.bubblesEnabled = bubblesEnabled
     }
 }

@@ -22,9 +22,17 @@ class WaterGpuResourceManager {
 
     data class FboGpu(val framebuffer: Int, val colorTex: Int, val depthRbo: Int, val width: Int, val height: Int)
 
+    data class BubbleGpu(
+        val quadVao: Int,
+        val cornerVbo: Int,
+        val instanceVbo: Int,
+        var instanceCapacity: Int,
+    )
+
     private val meshes = mutableListOf<MeshGpu>()
     private val programs = mutableListOf<Int>()
     private val fbos = mutableListOf<FboGpu>()
+    private var bubbleGpu: BubbleGpu? = null
     private var lastGlError: Int = GLES30.GL_NO_ERROR
 
     var shaderCompileLog: String = ""
@@ -144,6 +152,48 @@ class WaterGpuResourceManager {
         return gpu
     }
 
+    /** Create the instanced billboard quad + dynamic instance VBO (x,y,z,radius,opacity per bubble). */
+    fun createBubbleRenderer(): BubbleGpu {
+        if (bubbleGpu != null) return bubbleGpu!!
+        val vao = IntArray(1); GLES30.glGenVertexArrays(1, vao, 0)
+        val bufs = IntArray(2); GLES30.glGenBuffers(2, bufs, 0)
+        GLES30.glBindVertexArray(vao[0])
+
+        val corners = floatArrayOf(-1f,-1f, 1f,-1f, -1f,1f, 1f,1f)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, bufs[0])
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, corners.size * 4, floatBuffer(corners), GLES30.GL_STATIC_DRAW)
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 0, 0)
+
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, bufs[1])
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, 64 * 5 * 4, null, GLES30.GL_DYNAMIC_DRAW)
+        GLES30.glEnableVertexAttribArray(1)
+        GLES30.glVertexAttribPointer(1, 4, GLES30.GL_FLOAT, false, 5 * 4, 0)
+        GLES30.glVertexAttribDivisor(1, 1)
+        GLES30.glEnableVertexAttribArray(2)
+        GLES30.glVertexAttribPointer(2, 1, GLES30.GL_FLOAT, false, 5 * 4, 4 * 4)
+        GLES30.glVertexAttribDivisor(2, 1)
+        GLES30.glBindVertexArray(0)
+
+        val gpu = BubbleGpu(vao[0], bufs[0], bufs[1], 64)
+        bubbleGpu = gpu
+        return gpu
+    }
+
+    /** Upload current instance data; grows the VBO when capacity is exceeded. */
+    fun updateBubbleInstances(gpu: BubbleGpu, data: FloatArray) {
+        val needed = data.size / 5
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, gpu.instanceVbo)
+        if (needed > gpu.instanceCapacity) {
+            gpu.instanceCapacity = needed * 2
+            GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, gpu.instanceCapacity * 5 * 4, null, GLES30.GL_DYNAMIC_DRAW)
+        }
+        GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, data.size * 4, floatBuffer(data))
+    }
+
+    /** Create depth-only FBO texture for volumetric ray-march scene-depth input. */
+    fun createDepthTextureFbo(width: Int, height: Int): FboGpu = createFbo(width, height)
+
     fun releaseAll() {
         fbos.forEach {
             GLES30.glDeleteFramebuffers(1, intArrayOf(it.framebuffer), 0)
@@ -158,12 +208,18 @@ class WaterGpuResourceManager {
         meshes.clear()
         programs.forEach { GLES30.glDeleteProgram(it) }
         programs.clear()
+        bubbleGpu?.let {
+            GLES30.glDeleteVertexArrays(1, intArrayOf(it.quadVao), 0)
+            GLES30.glDeleteBuffers(2, intArrayOf(it.cornerVbo, it.instanceVbo), 0)
+        }
+        bubbleGpu = null
     }
 
     fun liveObjectCounts(): Map<String, Int> = mapOf(
         "meshes" to meshes.size,
         "programs" to programs.size,
         "fbos" to fbos.size,
+        "bubble_renderers" to if (bubbleGpu != null) 1 else 0,
     )
 
     fun lastGlError(): Int = lastGlError

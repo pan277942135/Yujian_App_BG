@@ -48,6 +48,8 @@ class WaterScene3D(
     var volumetricEnabled: Boolean = true
     var volumetricStrength: Float = 0.7f
     var volumetricSteps: Int = 8
+    var bubbleDensity: Float = 20f
+    var bubblesEnabled: Boolean = true
 
     fun opticalConfig(): Map<String, Any> = mapOf(
         "detail_normal" to detailNormalStrength,

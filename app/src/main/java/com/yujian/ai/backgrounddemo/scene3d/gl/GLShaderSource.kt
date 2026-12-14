@@ -261,11 +261,148 @@ void main(){
 }
 """.trimIndent()
 
+    // ---------------------------------------------------------------------------
+    // Round03 — volumetric scattering (ray marching) + world-space 3D bubbles
+    // ---------------------------------------------------------------------------
+
+    /**
+     * Volumetric sunlight single-scattering approximation via low-res FBO ray march.
+     * Ray from camera; integrate over [tNear,tFar] from scene depth; unified light + water surface
+     * wave field drive ingress; sample->light transmittance + sample->camera transmittance;
+     * depth-aware result is upsampled in composite (Round04). Runs at reduced resolution FBO.
+     */
+    val VOLUMETRIC_FRAGMENT = """
+#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uSceneDepth;
+uniform mat4 uInvViewProj;
+uniform vec3 uCameraPos;
+uniform vec3 uLightDir;
+uniform vec3 uLightColor;
+uniform float uTime;
+uniform int uSteps;
+uniform float uStrength;
+uniform vec3 uSigmaA;
+uniform vec3 uSigmaS;
+uniform float uNear;
+uniform float uFar;
+out vec4 fragColor;
+
+float hash13(vec3 p){ p=fract(p*0.1031); p+=dot(p,p.yzx+33.33); return fract((p.x+p.y)*p.z); }
+
+// Surface wave field at a world XZ: modulates light ingress reaching depth (shared wave vocabulary).
+float surfaceTransmission(vec2 xz, float t){
+    float w=sin(xz.x*0.7+t*1.1)*sin(xz.y*0.55-t*0.8);
+    return 0.55+0.45*(0.5+0.5*w);
+}
+
+vec3 transmittance(vec3 d){
+    vec3 sigmaT=(uSigmaA+uSigmaS);
+    return exp(-sigmaT*max(d,0.0));
+}
+
+void main(){
+    vec2 ndc=vUv*2.0-1.0;
+    vec4 farH=uInvViewProj*vec4(ndc,1.0,1.0);
+    vec3 farP=farH.xyz/farH.w;
+    vec3 rayDir=normalize(farP-uCameraPos);
+
+    float depthSample=texture(uSceneDepth,vUv).r;
+    float linearDepth=(2.0*uNear*uFar)/(uFar+uNear-(depthSample*2.0-1.0)*(uFar-uNear));
+    float tMax=min(linearDepth,length(farP-uCameraPos));
+    float tMin=0.1;
+    if(tMax<=tMin){ fragColor=vec4(0.0); return; }
+
+    float stepLen=(tMax-tMin)/float(uSteps);
+    vec3 scatter=vec3(0.0);
+    float jitter=hash13(vec3(gl_FragCoord.xy,uTime));
+    for(int i=0;i<32;i++){
+        if(i>=uSteps) break;
+        float t=tMin+(float(i)+jitter)*stepLen;
+        vec3 samplePos=uCameraPos+rayDir*t;
+        float ingress=surfaceTransmission(samplePos.xz*0.15,uTime);
+        vec3 toLight=normalize(uLightDir);
+        float phase=0.5+0.5*dot(rayDir,toLight);           // Henyey-Greenstein-like forward lobe
+        vec3 lightTrans=transmittance(max(-samplePos.y+4.0,0.0)*0.25);
+        vec3 viewTrans=transmittance(t);
+        scatter+=uLightColor*ingress*phase*lightTrans*viewTrans*uStrength;
+    }
+    scatter/=float(uSteps);
+    fragColor=vec4(scatter,1.0);
+}
+""".trimIndent()
+
+    /** Fullscreen triangle vertex shader for the volumetric/composite passes. */
+    val FULLSCREEN_VERTEX = """
+#version 300 es
+precision highp float;
+out vec2 vUv;
+void main(){
+    vec2 p=vec2((gl_VertexID<<1)&2, gl_VertexID&2);
+    vUv=p;
+    gl_Position=vec4(p*2.0-1.0,0.0,1.0);
+}
+""".trimIndent()
+
+    /** Additive fullscreen composite of an upsampled texture (volumetric -> scene). */
+    val COMPOSITE_FRAGMENT = """
+#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uTexture;
+uniform float uIntensity;
+out vec4 fragColor;
+void main(){
+    vec3 c=texture(uTexture,vUv).rgb*uIntensity;
+    fragColor=vec4(c,1.0);
+}
+""".trimIndent()
+
+    /** World-space bubble billboards, instanced. Per-instance world pos+radius+opacity via attribs. */
+    val BUBBLE_VERTEX = """
+#version 300 es
+precision highp float;
+layout(location=0) in vec2 aCorner;      // unit quad [-1,1]
+layout(location=1) in vec4 iPosRadius;   // world xyz + radius
+layout(location=2) in float iOpacity;
+uniform mat4 uViewProj;
+uniform vec3 uCameraRight;
+uniform vec3 uCameraUp;
+out vec2 vCorner;
+out float vOpacity;
+void main(){
+    vec3 world=iPosRadius.xyz+(uCameraRight*aCorner.x+uCameraUp*aCorner.y)*iPosRadius.w;
+    vCorner=aCorner;
+    vOpacity=iOpacity;
+    gl_Position=uViewProj*vec4(world,1.0);
+}
+""".trimIndent()
+
+    val BUBBLE_FRAGMENT = """
+#version 300 es
+precision highp float;
+in vec2 vCorner;
+in float vOpacity;
+uniform vec3 uLightDir;
+out vec4 fragColor;
+void main(){
+    float r2=dot(vCorner,vCorner);
+    if(r2>1.0) discard;
+    float rim=smoothstep(0.6,1.0,sqrt(r2));
+    float spec=pow(max(0.0,1.0-length(vCorner-vec2(-0.3,0.3))),8.0);
+    vec3 c=mix(vec3(0.55,0.92,1.0),vec3(0.9,1.0,1.0),rim)+spec*0.6;
+    fragColor=vec4(c, (0.18+rim*0.5)*vOpacity);
+}
+""".trimIndent()
+
     /** Shader source contract (strings the task's GLSL check can assert on). */
     fun contractReport(): Map<String, String> = mapOf(
         "surface_vertex" to "version=${SURFACE_VERTEX.contains("#version 300 es")}, gerstner=${SURFACE_VERTEX.contains("gerstnerDisplace")}, viewProj=${SURFACE_VERTEX.contains("uViewProj")}",
         "fragment" to "depthViz=${DEPTH_FRAGMENT.contains("uDebugMode")}, linearDepth=${DEPTH_FRAGMENT.contains("2.0*uNear*uFar")}",
         "surface_optics" to "fresnel=${SURFACE_OPTICS_FRAGMENT.contains("fresnel")}, tirGuard=${SURFACE_OPTICS_FRAGMENT.contains("k<0.0")}, beerLambert=${SURFACE_OPTICS_FRAGMENT.contains("exp(-sigmaT")}",
         "world_caustics" to "worldXZ=${WORLD_CAUSTICS_FRAGMENT.contains("vWorldPos.xz")}, noScreenUV=${!WORLD_CAUSTICS_FRAGMENT.contains("gl_FragCoord.xy")}",
+        "volumetric" to "rayMarch=${VOLUMETRIC_FRAGMENT.contains("for(int i=0;i<32")}, depthInterval=${VOLUMETRIC_FRAGMENT.contains("tMax<=tMin")}, ingress=${VOLUMETRIC_FRAGMENT.contains("surfaceTransmission")}",
+        "bubbles" to "instanced=${BUBBLE_VERTEX.contains("iPosRadius")}, billboard=${BUBBLE_VERTEX.contains("uCameraRight")}",
     )
 }

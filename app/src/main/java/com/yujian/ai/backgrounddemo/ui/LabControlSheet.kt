@@ -275,6 +275,23 @@ fun LabControlSheet(
                                 String.format(Locale.US, "%.2f", sp.volumetricStrength), "v2_volumetric_slider") { v ->
                                 onV2SceneParamChange { it.copy(volumetricStrength = v) }
                             }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                listOf(1.0f, 0.75f, 0.5f, 0.25f).forEach { scale ->
+                                    FilterChip(
+                                        selected = kotlin.math.abs(sp.volumetricScale - scale) < 0.01f,
+                                        onClick = { onV2SceneParamChange { it.copy(volumetricScale = scale) } },
+                                        label = { Text("体积 ${scale}x", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("v2_vol_scale_${scale}"),
+                                    )
+                                }
+                            }
+                            LabSliderRow("体积光采样步数", sp.volumetricSteps.toFloat(), 4f..16f,
+                                "${sp.volumetricSteps} 步", "v2_vol_steps_slider") { v ->
+                                onV2SceneParamChange { it.copy(volumetricSteps = v.toInt()) }
+                            }
                             OutlinedButton(
                                 onClick = onV2ResetScene,
                                 modifier = Modifier

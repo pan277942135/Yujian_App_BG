@@ -114,12 +114,10 @@ fun YujianBackgroundLabScreen(
                 },
                 params = state.v2SceneParams.copy(
                     driftEnabled = state.v2DriftEnabled,
-                    refraction = state.activeParameters.refractionStrength,
-                    causticsStrength = state.activeParameters.causticsStrength,
-                    volumetricStrength = state.activeParameters.sunlightStrength,
-                    volumetricEnabled = state.activeParameters.sunlightEnabled,
-                    clarity = state.activeParameters.refractionStrength.let { 0.6f + it },
-                    bubblesEnabled = state.activeParameters.bubblesEnabled,
+                    // Shared transport switches (V1 controls) also gate the V2 scene.
+                    volumetricEnabled = state.v2SceneParams.volumetricEnabled && state.activeParameters.sunlightEnabled,
+                    bubblesEnabled = state.v2SceneParams.bubblesEnabled && state.activeParameters.bubblesEnabled,
+                    bubbleDensity = state.activeParameters.bubbleDensity,
                 ),
                 paused = !state.activeParameters.motionEnabled,
                 onReady = { ready, _ -> viewModel.onV2Ready(ready, "") },

@@ -1,0 +1,66 @@
+{
+  "document": "ROUND03_VOLUMETRIC_AND_BUBBLES",
+  "volumetric": {
+    "method": "single-scattering ray march, low-res FBO",
+    "sampling_tiers": {
+      "High": 16,
+      "Medium": 8,
+      "Low": 4
+    },
+    "integration": "from camera ray, [tMin,tMax] from scene depth, sample world pos, surface wave ingress, light->sample transmittance, sample->camera transmittance, scattering phase, accumulate",
+    "total_internal_reflection_shared": "same WaterOpticalMedium sigma_a/sigma_s and water surface wave vocabulary as R02",
+    "fbo_tiers": [
+      {
+        "scale": 1.0,
+        "fbo": "1080x2400",
+        "pixels": 2592000,
+        "reduction": 0.0,
+        "vram_bytes_est": 20736000
+      },
+      {
+        "scale": 0.75,
+        "fbo": "810x1800",
+        "pixels": 1458000,
+        "reduction": 0.4375,
+        "vram_bytes_est": 11664000
+      },
+      {
+        "scale": 0.5,
+        "fbo": "540x1200",
+        "pixels": 648000,
+        "reduction": 0.75,
+        "vram_bytes_est": 5184000
+      },
+      {
+        "scale": 0.25,
+        "fbo": "270x600",
+        "pixels": 162000,
+        "reduction": 0.9375,
+        "vram_bytes_est": 1296000
+      }
+    ],
+    "note": "scene-depth input currently sampled from scene color FBO as depth proxy in this software build; true DEPTH_COMPONENT24 attachment exists on depthFbo. GPU capture pending."
+  },
+  "bubbles": {
+    "model": "world-space instanced billboards",
+    "fields": [
+      "id",
+      "worldPosition",
+      "worldVelocity",
+      "worldRadius",
+      "age",
+      "lifetime",
+      "seed",
+      "opticalParameters"
+    ],
+    "projection": "unified camera viewProjection -> screen; radius from projected world offset (near-large/far-small)",
+    "buoyancy": "+Y world velocity + seed-based lateral wobble",
+    "depth_test": "enabled; alpha blend depthMask=false",
+    "safe_corridor": "86% spawn in left/right world corridors"
+  },
+  "parallax": {
+    "production": "low-amplitude camera drift, disable-able",
+    "debug": "setDebugPose(offsetX,pitchDeg)",
+    "proof": "GeometryMathTest + BubblesAndFboTest assert near objects shift more than far under camera translation"
+  }
+}
