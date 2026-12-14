@@ -110,7 +110,7 @@ jobs:
           test -f "$APK"
           CERT=$(keytool -list -v -keystore debug.keystore -storepass android 2>/dev/null | grep 'SHA256:' | head -1 | sed 's/.*SHA256: //' | tr -d ':' | tr 'A-Z' 'a-z')
           echo "debug signing cert sha256=$CERT"
-          test "$CERT" = "d4167dfacd573a3b7f6db331c2ddbdd3e4e0a8a5a0cf60a228a7b2cc00d5a2d"
+          test "$CERT" = "d4167dfacd573a3b7f6d89b31c2ddbdd3e4e0a8a5a0cf60a228a7b2cc00d5a2d"
           if command -v apksigner >/dev/null 2>&1; then
             apksigner verify --print-certs "$APK"
           else
