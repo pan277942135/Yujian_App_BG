@@ -92,6 +92,12 @@ class WaterFrameProfiler {
         "p50_ms" to p50Ms, "p95_ms" to p95Ms, "p99_ms" to p99Ms, "max_ms" to maxMs, "samples" to samples,
     )
 
+    /** Current present p95 in ms (B08): the real signal that drives quality degradation. */
+    fun currentPresentP95Ms(): Float = stats(present).p95Ms
+
+    /** Record an actual present/swap completion (B08). */
+    fun onPresentComplete(ms: Float) = onPresent(ms)
+
     fun resetWindow() {
         uiFrames.clear(); cpuUpdate.clear(); cpuSubmit.clear(); gpuPass.clear(); present.clear()
         lastUiNanos = 0L; totalFrames = 0; droppedFrames = 0

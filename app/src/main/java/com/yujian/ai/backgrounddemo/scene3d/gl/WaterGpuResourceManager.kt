@@ -11,7 +11,8 @@ import com.yujian.ai.backgrounddemo.scene3d.mesh.MeshData
 class WaterGpuResourceManager {
 
     data class MeshGpu(
-        val vao: Int,
+        val vao: Int,           // triangle VAO (element buffer = triangle IBO)
+        val wireVao: Int,       // wireframe VAO (element buffer = edge IBO) — R05-B10 state isolation
         val vbo: Int,
         val ibo: Int,
         val edgeIbo: Int,
@@ -20,7 +21,19 @@ class WaterGpuResourceManager {
         val name: String,
     )
 
-    data class FboGpu(val framebuffer: Int, val colorTex: Int, val depthRbo: Int, val width: Int, val height: Int)
+    /**
+     * R05-B03: FBO with a REAL sampler-able depth texture (not a depth renderbuffer used as a
+     * color proxy). depthTex may be 0 for color-only FBOs; depthRbo may be 0 for depth-texture FBOs.
+     */
+    data class FboGpu(
+        val framebuffer: Int,
+        val colorTex: Int,
+        val depthTex: Int,
+        val depthRbo: Int,
+        val width: Int,
+        val height: Int,
+        val complete: Boolean,
+    )
 
     data class BubbleGpu(
         val quadVao: Int,
@@ -79,10 +92,10 @@ class WaterGpuResourceManager {
 
     /** Upload a MeshData into VAO/VBO/IBO + a separate wireframe edge index buffer. */
     fun uploadMesh(mesh: MeshData): MeshGpu {
-        val vao = IntArray(1); GLES30.glGenVertexArrays(1, vao, 0)
+        val vaos = IntArray(2); GLES30.glGenVertexArrays(2, vaos, 0)
+        val (vao, wireVao) = vaos
         val bufs = IntArray(3); GLES30.glGenBuffers(3, bufs, 0)
         val (vbo, ibo, edgeIbo) = bufs
-        GLES30.glBindVertexArray(vao[0])
 
         // Interleaved: pos(3) normal(3) uv(2) = 8 floats per vertex
         val stride = 8 * 4
@@ -99,26 +112,32 @@ class WaterGpuResourceManager {
         }
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo)
         GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, interleaved.size * 4, floatBuffer(interleaved), GLES30.GL_STATIC_DRAW)
-        GLES30.glEnableVertexAttribArray(0)
-        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, stride, 0)
-        GLES30.glEnableVertexAttribArray(1)
-        GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, stride, 3 * 4)
-        GLES30.glEnableVertexAttribArray(2)
-        GLES30.glVertexAttribPointer(2, 2, GLES30.GL_FLOAT, false, stride, 6 * 4)
-
         GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, ibo)
         GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, mesh.indices.size * 4, intBuffer(mesh.indices), GLES30.GL_STATIC_DRAW)
-
-        // Build unique edges for wireframe (dedup triangle edges).
         val edges = buildEdgeIndices(mesh.indices)
         GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, edgeIbo)
         GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, edges.size * 4, intBuffer(edges), GLES30.GL_STATIC_DRAW)
 
-        // Restore triangle IBO as the VAO's element buffer; edge IBO bound explicitly at draw time via a separate VAO approach.
+        // R05-B10: two VAOs share the vertex buffer but own distinct element buffers.
+        // wireframe can never corrupt the triangle draw state.
+        fun bindAttribs() {
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo)
+            GLES30.glEnableVertexAttribArray(0)
+            GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, stride, 0)
+            GLES30.glEnableVertexAttribArray(1)
+            GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, stride, 3 * 4)
+            GLES30.glEnableVertexAttribArray(2)
+            GLES30.glVertexAttribPointer(2, 2, GLES30.GL_FLOAT, false, stride, 6 * 4)
+        }
+        GLES30.glBindVertexArray(vao)
+        bindAttribs()
         GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, ibo)
+        GLES30.glBindVertexArray(wireVao)
+        bindAttribs()
+        GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, edgeIbo)
         GLES30.glBindVertexArray(0)
 
-        val gpu = MeshGpu(vao[0], vbo, ibo, edgeIbo, mesh.indices.size, edges.size, mesh.name)
+        val gpu = MeshGpu(vao, wireVao, vbo, ibo, edgeIbo, mesh.indices.size, edges.size, mesh.name)
         meshes.add(gpu)
         lastGlError = GLES30.glGetError()
         return gpu
@@ -144,12 +163,61 @@ class WaterGpuResourceManager {
         GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, tex[0], 0)
         GLES30.glFramebufferRenderbuffer(GLES30.GL_FRAMEBUFFER, GLES30.GL_DEPTH_ATTACHMENT, GLES30.GL_RENDERBUFFER, rbo[0])
         val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
-        if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) lastError = "FBO incomplete: 0x${Integer.toHexString(status)}"
+        val complete = status == GLES30.GL_FRAMEBUFFER_COMPLETE
+        if (!complete) lastError = "FBO incomplete: 0x${Integer.toHexString(status)}"
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
 
-        val gpu = FboGpu(fbo[0], tex[0], rbo[0], width, height)
+        val gpu = FboGpu(fbo[0], tex[0], 0, rbo[0], width, height, complete)
         fbos.add(gpu)
         return gpu
+    }
+
+    /**
+     * R05-B03: a scene FBO with a REAL sampler-able depth texture (DEPTH_COMPONENT24) attached to
+     * GL_DEPTH_ATTACHMENT and NO color renderbuffer-as-depth proxy. NEAREST filtering, clamp wrap,
+     * depth compare mode disabled. Framebuffer completeness is checked; incomplete -> lastError set.
+     */
+    fun createDepthTextureFbo(width: Int, height: Int): FboGpu {
+        val fbo = IntArray(1); GLES30.glGenFramebuffers(1, fbo, 0)
+        val colorTex = IntArray(1); GLES30.glGenTextures(1, colorTex, 0)
+        val depthTex = IntArray(1); GLES30.glGenTextures(1, depthTex, 0)
+
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, colorTex[0])
+        GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, width, height, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, depthTex[0])
+        GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_DEPTH_COMPONENT24, width, height, 0, GLES30.GL_DEPTH_COMPONENT, GLES30.GL_UNSIGNED_INT, null)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_COMPARE_MODE, GLES30.GL_NONE)
+
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo[0])
+        GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, colorTex[0], 0)
+        GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_DEPTH_ATTACHMENT, GLES30.GL_TEXTURE_2D, depthTex[0], 0)
+        val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+        val complete = status == GLES30.GL_FRAMEBUFFER_COMPLETE
+        if (!complete) lastError = "DepthTexture FBO incomplete: 0x${Integer.toHexString(status)}"
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+
+        val gpu = FboGpu(fbo[0], colorTex[0], depthTex[0], 0, width, height, complete)
+        fbos.add(gpu)
+        return gpu
+    }
+
+    /** Delete one tracked FBO and unregister it (R05-B09: sole owner, no double-delete). */
+    fun deleteFbo(fbo: FboGpu?) {
+        if (fbo == null) return
+        if (!fbos.remove(fbo)) return
+        GLES30.glDeleteFramebuffers(1, intArrayOf(fbo.framebuffer), 0)
+        GLES30.glDeleteTextures(1, intArrayOf(fbo.colorTex), 0)
+        if (fbo.depthTex != 0) GLES30.glDeleteTextures(1, intArrayOf(fbo.depthTex), 0)
+        if (fbo.depthRbo != 0) GLES30.glDeleteRenderbuffers(1, intArrayOf(fbo.depthRbo), 0)
     }
 
     /** Create the instanced billboard quad + dynamic instance VBO (x,y,z,radius,opacity per bubble). */
@@ -191,18 +259,16 @@ class WaterGpuResourceManager {
         GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, data.size * 4, floatBuffer(data))
     }
 
-    /** Create depth-only FBO texture for volumetric ray-march scene-depth input. */
-    fun createDepthTextureFbo(width: Int, height: Int): FboGpu = createFbo(width, height)
-
     fun releaseAll() {
         fbos.forEach {
             GLES30.glDeleteFramebuffers(1, intArrayOf(it.framebuffer), 0)
             GLES30.glDeleteTextures(1, intArrayOf(it.colorTex), 0)
-            GLES30.glDeleteRenderbuffers(1, intArrayOf(it.depthRbo), 0)
+            if (it.depthTex != 0) GLES30.glDeleteTextures(1, intArrayOf(it.depthTex), 0)
+            if (it.depthRbo != 0) GLES30.glDeleteRenderbuffers(1, intArrayOf(it.depthRbo), 0)
         }
         fbos.clear()
         meshes.forEach {
-            GLES30.glDeleteVertexArrays(1, intArrayOf(it.vao), 0)
+            GLES30.glDeleteVertexArrays(2, intArrayOf(it.vao, it.wireVao), 0)
             GLES30.glDeleteBuffers(3, intArrayOf(it.vbo, it.ibo, it.edgeIbo), 0)
         }
         meshes.clear()

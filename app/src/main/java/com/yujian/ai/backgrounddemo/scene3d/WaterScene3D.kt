@@ -51,6 +51,24 @@ class WaterScene3D(
     var bubbleDensity: Float = 20f
     var bubblesEnabled: Boolean = true
 
+    /**
+     * R05-B05 unified wave field: the SAME Gerstner waves drive the GPU surface displacement,
+     * surface normal, caustics and volumetric ingress. Exposed as vec4 uniforms:
+     *   dir.xy = direction, dir.z = steepness, dir.w = wavelength.
+     * waveSpeedScale multiplies each wave's angular speed; waveSeedPhase offsets all phases.
+     * GPU reads water-surface base height from surface.baseHeight (no more hardcoded 4.0, B01).
+     */
+    val waveSpeedScale: Float = 1.0f
+    val waveSeedPhase: Float = 0f
+    val waveBaseY: Float get() = surface.baseHeight
+    fun waveVec4(index: Int): FloatArray {
+        val w = surface.waves[index]
+        return floatArrayOf(w.directionX, w.directionZ, w.steepness, w.wavelength)
+    }
+
+    /** Deterministic scene seed is shared by waves, floor and bubbles (R05-B12 seed contract). */
+    var sceneSeed: Long = seed
+
     fun opticalConfig(): Map<String, Any> = mapOf(
         "detail_normal" to detailNormalStrength,
         "fresnel_strength" to fresnelStrength,

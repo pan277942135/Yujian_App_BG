@@ -10,13 +10,25 @@
     "main_baseline": "aebf881f4f43d03093f3f3d250617bd17576fb2c",
     "branch": "codex/global-water-background-3d-v2",
     "failed_ci_contract": "49295607542",
-    "failed_ci_subsequent": ["49298061011", "49299149031"],
+    "failed_ci_subsequent": [
+      "49298061011",
+      "49299149031"
+    ],
     "verified_ci_steps_from_logs": {
       "49295607542": "Master SHA/size PASS; failed at master_region_analysis.py ModuleNotFoundError numpy",
       "49298061011": "numpy/AGSL/compile/test/lint PASS; failed validateSigningDebug: debug.keystore not found",
       "49299149031": "full build+package PASS; failed only at signature verification due to cert constant transcription typo (b331 vs 89b3)"
     },
-    "commits_present": ["4adb6bb R00", "8909fb7 R01", "7a194b7 R02", "af82a7a R03", "84a363b R04", "977b5ad CI", "e1fe02e CI", "dc42b49 CI"],
+    "commits_present": [
+      "4adb6bb R00",
+      "8909fb7 R01",
+      "7a194b7 R02",
+      "af82a7a R03",
+      "84a363b R04",
+      "977b5ad CI",
+      "e1fe02e CI",
+      "dc42b49 CI"
+    ],
     "working_tree": "clean except untracked DEV_ENV.md / dev-build.sh (environment helpers, intentionally not committed)",
     "gpu_environment": "no emulator/KVM/GPU; SwiftShader/hosted runtime not available -> GPU runtime verification marked PENDING, never fabricated"
   },
@@ -32,8 +44,8 @@
       "fix_description": "Add mesh-type deformation contract: drawFloor passes uDeform=0 + real uModel (identity for floor, its true positions already in VBO); drawSurface passes uDeform=1. Remove unconditional uDeform=1 from commonUniforms. Feed surface base height/wave params from WaterScene3D via uniforms (uSurfaceBaseHeight etc.) instead of hardcoded 4.0.",
       "regression_tests": "FloorSurfaceGeometrySeparationTest",
       "runtime_evidence": "GPU wireframe + depth capture of floor and surface separately (PENDING no GPU)",
-      "fix_commit_sha": "PENDING",
-      "verification_status": "CODE_TEST_PENDING_GPU_RUNTIME_PENDING"
+      "fix_commit_sha": "R05-A pending",
+      "verification_status": "CODE_TEST_PASS_GPU_RUNTIME_PENDING"
     },
     {
       "defect_id": "B02",
@@ -46,8 +58,8 @@
       "fix_description": "Replace all vecN array uploads with count=1 or glUniform3f/4f; audit glUniform1fv/2fv/3fv/4fv/Matrix4fv across renderer; add uniform binding validation distinguishing required/optimized-out/type/count errors; verify GLSL transmittance(vec3) signatures compile.",
       "regression_tests": "ShaderUniformBindingContractTest",
       "runtime_evidence": "real GLES shader compile/link test (PENDING no GPU)",
-      "fix_commit_sha": "PENDING",
-      "verification_status": "CODE_TEST_PENDING_GPU_RUNTIME_PENDING"
+      "fix_commit_sha": "R05-A pending",
+      "verification_status": "CODE_TEST_PASS_GPU_RUNTIME_PENDING"
     },
     {
       "defect_id": "B03",
@@ -158,8 +170,8 @@
       "fix_description": "Use separate triangle VAO and wireframe VAO (share VBO, distinct ELEMENT_ARRAY_BUFFER), or explicitly bind+restore triangle IBO each draw. Verify 30x mode switches with correct index counts and no GL error.",
       "regression_tests": "WireframeVaoIsolationTest (new)",
       "runtime_evidence": "wireframe/depth GPU screenshots (PENDING no GPU)",
-      "fix_commit_sha": "PENDING",
-      "verification_status": "CODE_TEST_PENDING_GPU_RUNTIME_PENDING"
+      "fix_commit_sha": "R05-A pending",
+      "verification_status": "CODE_TEST_PASS_GPU_RUNTIME_PENDING"
     },
     {
       "defect_id": "B11",

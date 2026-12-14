@@ -135,18 +135,36 @@ class WaterBubble3DSystem(
         )
     }
 
-    /** Pack bubble instance data (x,y,z,radius,opacity) for GPU instance VBO. */
-    fun instanceData(): FloatArray {
+    /**
+     * Pack bubble instance data (x,y,z,radius,opacity) for GPU instance VBO.
+     * R05-B11: fold the camera-distance attenuation into the GPU opacity so near/far material
+     * response is real, not just a CPU projection helper. No per-frame allocation of new bubbles;
+     * the FloatArray is the only transient and its size is bounded by maxCapacity.
+     */
+    fun instanceData(camera: WaterCamera3D): FloatArray {
         val active = activeBubbles()
         val data = FloatArray(active.size * 5)
         active.forEachIndexed { i, b ->
+            val distance = (camera.eyePosition - b.worldPosition).length()
+            val farFade = exp(-distance * 0.015f).coerceIn(0f, 1f)
+            data[i * 5] = b.worldPosition.x
+            data[i * 5 + 1] = b.worldPosition.y
+            data[i * 5 + 2] = b.worldPosition.z
+            data[i * 5 + 3] = b.worldRadius
+            data[i * 5 + 4] = (b.optical.baseOpacity * farFade).coerceIn(0f, 1f)
+        }
+        return data
+    }
+
+    /** No-camera overload for JVM tests / callers that only need geometry. */
+    fun instanceData(): FloatArray = FloatArray(activeBubbles().size * 5).also { data ->
+        activeBubbles().forEachIndexed { i, b ->
             data[i * 5] = b.worldPosition.x
             data[i * 5 + 1] = b.worldPosition.y
             data[i * 5 + 2] = b.worldPosition.z
             data[i * 5 + 3] = b.worldRadius
             data[i * 5 + 4] = b.optical.baseOpacity
         }
-        return data
     }
 
     data class BubbleProjection(
