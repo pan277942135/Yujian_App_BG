@@ -1,0 +1,6 @@
+{
+  "name": "Water Lab",
+  "description": "YuJian Global Water Background V2.1 rendering laboratory comparing three dynamic water renderers on the frozen master canvas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

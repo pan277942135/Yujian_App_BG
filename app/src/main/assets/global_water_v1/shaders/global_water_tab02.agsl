@@ -1,0 +1,167 @@
+// Tab 02: 2.5D Optical Water (Primary Production Candidate)
+// Reuses and adapts:
+// - ethanfox/water-caustics (MIT): rotated domain-warped ridge caustic field
+// - AndroidPoet/mirage (Apache-2.0): Ashima 2D simplex noise
+// - AndreFrelicot/paper-shaders-android (Apache-2.0): gentle water distortion & ray breathing
+// - YuJian LakeGlass V2 (Internal): bounded in-place luminance modulation driven by masks
+
+uniform shader inputImage;
+uniform shader sunlightMask;
+uniform shader causticsMask;
+
+uniform float2 surfaceSize;
+uniform float2 maskSize;
+uniform float2 masterSize;
+uniform float2 cropOffset;
+uniform float sceneScale;
+uniform float useThreeSlice;
+uniform float bandTopSrc;
+uniform float bandBottomSrc;
+uniform float bandTopDst;
+uniform float bandBottomDst;
+
+uniform float elapsedSeconds;
+uniform float sunlightEnabled;
+uniform float sunlightStrength;
+uniform float causticsEnabled;
+uniform float causticsStrength;
+uniform float refractionEnabled;
+uniform float refractionStrength;
+
+float2 rotateField(float2 p, float angle) {
+    float c = cos(angle);
+    float s = sin(angle);
+    return float2(c * p.x - s * p.y, s * p.x + c * p.y);
+}
+
+float3 permute3(float3 x) {
+    return mod(((x * 34.0) + 1.0) * x, 289.0);
+}
+
+float simplexNoise(float2 v) {
+    const float4 C = float4(0.211324865405187, 0.366025403784439,
+                            -0.577350269189626, 0.024390243902439);
+    float2 i = floor(v + dot(v, C.yy));
+    float2 x0 = v - i + dot(i, C.xx);
+    float2 i1 = x0.x > x0.y ? float2(1.0, 0.0) : float2(0.0, 1.0);
+    float4 x12 = x0.xyxy + C.xxzz;
+    x12.xy -= i1;
+    i = mod(i, 289.0);
+    float3 p = permute3(permute3(i.y + float3(0.0, i1.y, 1.0))
+                        + i.x + float3(0.0, i1.x, 1.0));
+    float3 m = max(0.5 - float3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), 0.0);
+    m *= m;
+    m *= m;
+    float3 x = 2.0 * fract(p * C.www) - 1.0;
+    float3 h = abs(x) - 0.5;
+    float3 ox = floor(x + 0.5);
+    float3 a0 = x - ox;
+    m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);
+    float3 g;
+    g.x = a0.x * x0.x + h.x * x0.y;
+    g.yz = a0.yz * x12.xz + h.yz * x12.yw;
+    return 130.0 * dot(m, g);
+}
+
+float causticOctave(float2 uv, float t, float fi) {
+    float2 p = rotateField(uv, 0.41 + fi * 2.39996323);
+    for (int k = 0; k < 2; k++) {
+        float fk = float(k);
+        float2 warp = float2(
+            sin(p.y * (1.17 + fi * 0.19 + fk * 0.13) + p.x * (0.23 + fi * 0.07) + t * (0.31 + fi * 0.05) + fi * 1.61 + fk),
+            cos(p.x * (0.89 + fi * 0.17 + fk * 0.11) - p.y * (0.29 + fi * 0.09) - t * (0.27 + fi * 0.04) + fi * 1.13)
+        );
+        p += warp * (0.46 / (1.0 + fi * 0.16 + fk * 0.11));
+    }
+    float2 d1 = float2(1.00 + fi * 0.21, 0.33 + fi * 0.13);
+    float2 d2 = float2(-0.51 - fi * 0.11, 1.09 + fi * 0.08);
+    float ridge = sin(dot(p, d1) + t * 0.09) * sin(dot(p, d2) - t * 0.07);
+    return 0.165 / (abs(ridge) * 5.6 + 0.22);
+}
+
+float causticField(float2 uv, float t) {
+    float2 p = uv + float2(sin(uv.y * 0.37 + t * 0.21) * 0.38,
+                           cos(uv.x * 0.31 - t * 0.17) * 0.38);
+    float a = causticOctave(p, t, 0.0);
+    float2 p2 = rotateField(p * 1.61803399 + float2(1.83, -1.27), 1.17809725);
+    float b = causticOctave(p2, t * 0.79, 1.0);
+    float acc = max(a * 1.10, b * 0.78);
+    return pow(clamp(acc, 0.0, 1.85), 1.42);
+}
+
+float2 fragToNormalizedMaster(float2 fragCoord) {
+    if (useThreeSlice > 0.5) {
+        float nx = clamp(fragCoord.x / max(surfaceSize.x, 1.0), 0.0, 1.0);
+        float y = fragCoord.y;
+        float srcY;
+        if (y <= bandTopDst) {
+            srcY = (y / max(bandTopDst, 1.0)) * bandTopSrc;
+        } else if (y >= bandBottomDst) {
+            float botSpan = max(surfaceSize.y - bandBottomDst, 1.0);
+            srcY = bandBottomSrc + ((y - bandBottomDst) / botSpan) * (masterSize.y - bandBottomSrc);
+        } else {
+            float midSpan = max(bandBottomDst - bandTopDst, 1.0);
+            srcY = bandTopSrc + ((y - bandTopDst) / midSpan) * (bandBottomSrc - bandTopSrc);
+        }
+        return float2(nx, clamp(srcY / max(masterSize.y, 1.0), 0.0, 1.0));
+    } else {
+        float safeScale = max(sceneScale, 0.0001);
+        float2 masterPx = (fragCoord - cropOffset) / safeScale;
+        return clamp(masterPx / max(masterSize, float2(1.0)), float2(0.0), float2(1.0));
+    }
+}
+
+half4 main(float2 fragCoord) {
+    float2 normUv = fragToNormalizedMaster(fragCoord);
+    float2 maskCoord = clamp(normUv * maskSize, float2(0.5), max(maskSize - float2(0.5), float2(0.5)));
+
+    float sunMask = sunlightMask.eval(maskCoord).r;
+    float causMask = causticsMask.eval(maskCoord).r;
+
+    // Gentle local water micro-refraction strictly weighted by surface/caustics/sunlight activity
+    // (never warps the clean central negative space)
+    float surfaceBand = smoothstep(0.14, 0.0, normUv.y);
+    float localActiveWeight = clamp(surfaceBand * 0.85 + causMask * 0.75 + sunMask * 0.30, 0.0, 1.0);
+    float t = elapsedSeconds;
+
+    float2 sampleCoord = fragCoord;
+    if (refractionEnabled > 0.5 && refractionStrength > 0.001) {
+        float n1 = simplexNoise(normUv * float2(7.5, 11.0) + float2(t * 0.14, -t * 0.10));
+        float n2 = simplexNoise(normUv * float2(11.0, 7.5) + float2(-t * 0.11, t * 0.13));
+        float pxAmp = clamp(refractionStrength, 0.0, 1.0) * 3.2 * localActiveWeight;
+        sampleCoord = clamp(
+            fragCoord + float2(n1, n2) * pxAmp,
+            float2(0.0),
+            max(surfaceSize - float2(1.0), float2(0.0))
+        );
+    }
+
+    half4 base = inputImage.eval(sampleCoord);
+
+    // A. Upper-right sunlight breathing + soft diagonal beam shimmer anchored on sunlightMask
+    float sunDelta = 0.0;
+    if (sunlightEnabled > 0.5 && sunlightStrength > 0.001 && sunMask > 0.005) {
+        float2 sunOrigin = float2(0.94, 0.04);
+        float2 d = normUv - sunOrigin;
+        float angle = atan(d.y, d.x);
+        float rayNoise = 0.5 * simplexNoise(float2(angle * 4.5 + t * 0.045, length(d) * 2.2 - t * 0.05))
+                       + 0.5 * simplexNoise(float2(angle * 8.0 - t * 0.03, length(d) * 3.6 - t * 0.04));
+        float breathe = 0.5 + 0.5 * sin(t * 0.65);
+        sunDelta = (rayNoise * 0.70 + (breathe - 0.45) * 0.35)
+                 * clamp(sunlightStrength, 0.0, 1.0) * 0.14 * sunMask;
+    }
+
+    // B. Bottom dynamic caustics anchored on causticsMask (non-tiling EthanFox ridge field)
+    float causDelta = 0.0;
+    if (causticsEnabled > 0.5 && causticsStrength > 0.001 && causMask > 0.005) {
+        float2 fieldUv = (normUv * 2.0 - float2(1.0)) * float2(1.45, 2.35);
+        float cVal = causticField(fieldUv, t * 0.42);
+        float veins = smoothstep(0.18, 1.05, cVal);
+        causDelta = (veins - 0.34) * clamp(causticsStrength, 0.0, 1.0) * 0.16 * causMask;
+    }
+
+    // Preserve natural bright cyan-aqua palette; warm sunbeams get tiny sunlit luminance lift
+    half3 warmTint = mix(half3(1.0, 1.0, 1.0), half3(1.04, 1.02, 0.96), clamp(sunMask * 0.8, 0.0, 1.0));
+    half3 outRgb = base.rgb * (1.0 + sunDelta + causDelta) * warmTint;
+    return half4(clamp(outRgb, 0.0, 1.0), base.a);
+}

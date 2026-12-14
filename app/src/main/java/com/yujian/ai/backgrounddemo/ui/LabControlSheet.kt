@@ -1,0 +1,424 @@
+package com.yujian.ai.backgrounddemo.ui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Analytics
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.yujian.ai.backgrounddemo.assets.GlobalWaterSceneAssets
+import com.yujian.ai.backgrounddemo.model.WaterTabId
+import java.util.Locale
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun LabControlSheet(
+    state: WaterLabUiState,
+    assets: GlobalWaterSceneAssets?,
+    onTogglePlayPause: () -> Unit,
+    onReset: () -> Unit,
+    onToggleSeedMode: () -> Unit,
+    onToggleControlsPanel: (Boolean) -> Unit,
+    onExportEvidence: () -> Unit,
+    onUpdateParameters: ((com.yujian.ai.backgrounddemo.model.WaterRenderParameters) -> com.yujian.ai.backgrounddemo.model.WaterRenderParameters) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val params = state.activeParameters
+    val panelBg = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)
+    val panelBorder = Color.White.copy(alpha = 0.45f)
+
+    Surface(
+        modifier = modifier
+            .widthIn(max = 600.dp)
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        shape = RoundedCornerShape(24.dp),
+        color = panelBg,
+        tonalElevation = 6.dp,
+        shadowElevation = 8.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .border(1.dp, panelBorder, RoundedCornerShape(24.dp))
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            // Transport & Quick Actions Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = onTogglePlayPause,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("play_pause_button"),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon(
+                        imageVector = if (params.motionEnabled) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = stringResource(R.string.cd_play_pause),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = if (params.motionEnabled) stringResource(R.string.action_pause) else stringResource(R.string.action_play),
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onReset,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("reset_button"),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = stringResource(R.string.cd_reset_params),
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(stringResource(R.string.action_reset))
+                }
+
+                Spacer(Modifier.weight(1f))
+
+                FilterChip(
+                    selected = !state.showDiagnosticsPanel,
+                    onClick = { onToggleControlsPanel(false) },
+                    label = { Text("参数") },
+                    leadingIcon = { Icon(Icons.Rounded.Tune, null, Modifier.size(16.dp)) },
+                    modifier = Modifier.testTag("mode_params_chip"),
+                )
+                FilterChip(
+                    selected = state.showDiagnosticsPanel,
+                    onClick = { onToggleControlsPanel(true) },
+                    label = { Text("诊断") },
+                    leadingIcon = { Icon(Icons.Rounded.Analytics, null, Modifier.size(16.dp)) },
+                    modifier = Modifier.testTag("mode_diagnostics_chip"),
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            AnimatedVisibility(visible = !state.showDiagnosticsPanel) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        FilterChip(
+                            selected = state.seedMode == com.yujian.ai.backgrounddemo.model.SeedMode.DETERMINISTIC,
+                            onClick = onToggleSeedMode,
+                            label = { Text(state.seedMode.label) },
+                            modifier = Modifier.testTag("seed_mode_toggle"),
+                        )
+                        if (state.activeTab == WaterTabId.TAB03) {
+                            listOf(1.0f, 0.75f, 0.5f).forEach { scale ->
+                                FilterChip(
+                                    selected = kotlin.math.abs(params.resolutionScale - scale) < 0.05f,
+                                    onClick = { onUpdateParameters { it.copy(resolutionScale = scale) } },
+                                    label = { Text("Res ${scale}x") },
+                                    modifier = Modifier.testTag("res_scale_${scale}"),
+                                )
+                            }
+                        }
+                        FilterChip(
+                            selected = params.targetFpsCap == 30,
+                            onClick = {
+                                onUpdateParameters {
+                                    it.copy(targetFpsCap = if (it.targetFpsCap == 30) 60 else 30)
+                                }
+                            },
+                            label = { Text("${params.targetFpsCap} FPS") },
+                            modifier = Modifier.testTag("fps_cap_toggle"),
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                    LabSwitchRow(
+                        label = "动画时钟 (${if (params.motionEnabled) "运行" else "已暂停"})",
+                        checked = params.motionEnabled,
+                        testTag = "motion_switch",
+                        onCheckedChange = { v -> onUpdateParameters { it.copy(motionEnabled = v) } },
+                    )
+                    LabSwitchRow(
+                        label = "气泡生态 (活跃 ${state.telemetry.activeBubbleCount})",
+                        checked = params.bubblesEnabled,
+                        testTag = "bubbles_switch",
+                        onCheckedChange = { v -> onUpdateParameters { it.copy(bubblesEnabled = v) } },
+                    )
+                    if (params.bubblesEnabled) {
+                        LabSliderRow(
+                            label = "气泡密度",
+                            value = params.bubbleDensity,
+                            range = 0f..1f,
+                            display = "${params.resolvedBubbleCount(state.activeTab)} 颗",
+                            testTag = "bubble_density_slider",
+                            onValueChange = { v -> onUpdateParameters { it.copy(bubbleDensity = v) } },
+                        )
+                        LabSliderRow(
+                            label = "气泡上浮速度",
+                            value = params.bubbleSpeed,
+                            range = 0.3f..2.0f,
+                            display = String.format(Locale.US, "%.2fx", params.bubbleSpeed),
+                            testTag = "bubble_speed_slider",
+                            onValueChange = { v -> onUpdateParameters { it.copy(bubbleSpeed = v) } },
+                        )
+                    }
+
+                    if (state.activeTab != WaterTabId.TAB01) {
+                        LabSwitchRow(
+                            label = "右上阳光动态调制",
+                            checked = params.sunlightEnabled,
+                            testTag = "sunlight_switch",
+                            onCheckedChange = { v -> onUpdateParameters { it.copy(sunlightEnabled = v) } },
+                        )
+                        if (params.sunlightEnabled) {
+                            LabSliderRow(
+                                label = "阳光强度",
+                                value = params.sunlightStrength,
+                                range = 0f..1f,
+                                display = String.format(Locale.US, "%.2f", params.sunlightStrength),
+                                testTag = "sunlight_strength_slider",
+                                onValueChange = { v -> onUpdateParameters { it.copy(sunlightStrength = v) } },
+                            )
+                        }
+
+                        LabSwitchRow(
+                            label = "底部动态焦散",
+                            checked = params.causticsEnabled,
+                            testTag = "caustics_switch",
+                            onCheckedChange = { v -> onUpdateParameters { it.copy(causticsEnabled = v) } },
+                        )
+                        if (params.causticsEnabled) {
+                            LabSliderRow(
+                                label = "焦散强度",
+                                value = params.causticsStrength,
+                                range = 0f..1f,
+                                display = String.format(Locale.US, "%.2f", params.causticsStrength),
+                                testTag = "caustics_strength_slider",
+                                onValueChange = { v -> onUpdateParameters { it.copy(causticsStrength = v) } },
+                            )
+                        }
+
+                        LabSwitchRow(
+                            label = "水体局部折射",
+                            checked = params.refractionEnabled,
+                            testTag = "refraction_switch",
+                            onCheckedChange = { v -> onUpdateParameters { it.copy(refractionEnabled = v) } },
+                        )
+                        if (params.refractionEnabled) {
+                            LabSliderRow(
+                                label = "折射强度",
+                                value = params.refractionStrength,
+                                range = 0f..1f,
+                                display = String.format(Locale.US, "%.2f", params.refractionStrength),
+                                testTag = "refraction_strength_slider",
+                                onValueChange = { v -> onUpdateParameters { it.copy(refractionStrength = v) } },
+                            )
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = state.showDiagnosticsPanel) {
+                DiagnosticsSubPanel(
+                    state = state,
+                    assets = assets,
+                    onToggleAutoDegrade = { v -> onUpdateParameters { it.copy(autoDegradeEnabled = v) } },
+                    onExportEvidence = onExportEvidence,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticsSubPanel(
+    state: WaterLabUiState,
+    assets: GlobalWaterSceneAssets?,
+    onToggleAutoDegrade: (Boolean) -> Unit,
+    onExportEvidence: () -> Unit,
+) {
+    val t = state.telemetry
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 320.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Text(
+            text = "渲染路径: ${t.renderPath.code}",
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = "Shader: ${t.shaderVariant} · 降级: ${t.degradationLevel.label} (${t.degradationTransitions}次)",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+            text = String.format(
+                Locale.US,
+                "FPS: %.1f · P50: %.2f ms · P95: %.2f ms · Jank: %d",
+                t.fps,
+                t.p50FrameTimeMs,
+                t.p95FrameTimeMs,
+                t.jankCount,
+            ),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+            text = "内存 PSS: ${t.totalPssKb / 1024} MiB · Heap: ${t.javaHeapKb / 1024} MiB · 温度: ${t.temperatureCelsius?.let { "${it}°C" } ?: "N/A"}",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+            text = "母版校验: ${if (assets?.masterIdentityVerified == true) "SHA256 PASS (934x1685)" else "CHECKING"} · Clean Plate: ${if (assets?.cleanPlateVerified == true) "VERIFIED" else "CHECKING"}",
+            style = MaterialTheme.typography.bodySmall,
+        )
+
+        Button(
+            onClick = onExportEvidence,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("export_evidence_button"),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.secondary,
+            ),
+        ) {
+            Icon(Icons.Rounded.Archive, contentDescription = stringResource(R.string.cd_export_evidence))
+            Spacer(Modifier.width(8.dp))
+            Text(stringResource(R.string.action_export_evidence))
+        }
+
+        LabSwitchRow(
+            label = "性能不足自动降级策略",
+            checked = state.activeParameters.autoDegradeEnabled,
+            testTag = "auto_degrade_switch",
+            onCheckedChange = onToggleAutoDegrade,
+        )
+
+        state.exportMessage?.let { msg ->
+            Text(
+                text = msg,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                    .padding(8.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LabSwitchRow(
+    label: String,
+    checked: Boolean,
+    testTag: String,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f),
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(testTag),
+        )
+    }
+}
+
+@Composable
+private fun LabSliderRow(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    display: String,
+    testTag: String,
+    onValueChange: (Float) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(label, style = MaterialTheme.typography.labelMedium)
+            Text(display, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+        }
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onValueChange,
+            valueRange = range,
+            modifier = Modifier.testTag(testTag),
+            colors = SliderDefaults.colors(
+                thumbColor = MaterialTheme.colorScheme.primary,
+                activeTrackColor = MaterialTheme.colorScheme.primary,
+            ),
+        )
+    }
+}

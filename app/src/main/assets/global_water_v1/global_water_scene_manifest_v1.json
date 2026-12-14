@@ -1,0 +1,158 @@
+{
+  "manifest_id": "GLOBAL_WATER_SCENE_MANIFEST_V1",
+  "version": "1.0.0",
+  "master_asset": {
+    "asset_path": "global_water_v1/master/global_water_background_v2_1_master.png",
+    "reference_name": "00 渔获APP背景.png",
+    "width_px": 934,
+    "height_px": 1685,
+    "bytes": 1454654,
+    "sha256": "96fc73374a5cb0f4a704631e381d6bc1e4f443c4d4257b67c46c4f0083f53bea",
+    "read_only": true
+  },
+  "bubble_clean_plate": {
+    "asset_path": "global_water_v1/derived/global_water_bubble_clean_plate.png",
+    "width_px": 934,
+    "height_px": 1685,
+    "bytes": 1719963,
+    "sha256": "bc97dc6b63928bd69ce403a3e335cfe7ee0c96c1fded99a3f55f3476cd25ad13",
+    "changed_pixels": 13711,
+    "total_pixels": 1573790,
+    "changed_ratio": 0.008712
+  },
+  "bubble_diff_map": {
+    "asset_path": "global_water_v1/derived/global_water_bubble_diff.png",
+    "width_px": 934,
+    "height_px": 1685,
+    "bytes": 28490,
+    "sha256": "9467c47b412f52247f3c799371b05871d86aa89b167048c471d4b2f4287b046d"
+  },
+  "sunlight_mask": {
+    "asset_path": "global_water_v1/masks/global_water_sunlight_mask.png",
+    "width_px": 234,
+    "height_px": 421,
+    "bytes": 20498,
+    "sha256": "cf7a7155525d9acff71a4241c1a0deedd5179cf7ec3a76934f635029ad188d34"
+  },
+  "caustics_mask": {
+    "asset_path": "global_water_v1/masks/global_water_caustics_mask.png",
+    "width_px": 234,
+    "height_px": 421,
+    "bytes": 24109,
+    "sha256": "18f5af77ab94d67bd1787e0caaee1d9cc57c5845190452c103e001c0fb6359fe"
+  },
+  "source_sha256": "96fc73374a5cb0f4a704631e381d6bc1e4f443c4d4257b67c46c4f0083f53bea",
+  "derived_sha256": {
+    "bubble_clean_plate": "bc97dc6b63928bd69ce403a3e335cfe7ee0c96c1fded99a3f55f3476cd25ad13",
+    "bubble_diff_map": "9467c47b412f52247f3c799371b05871d86aa89b167048c471d4b2f4287b046d",
+    "sunlight_mask": "cf7a7155525d9acff71a4241c1a0deedd5179cf7ec3a76934f635029ad188d34",
+    "caustics_mask": "18f5af77ab94d67bd1787e0caaee1d9cc57c5845190452c103e001c0fb6359fe"
+  },
+  "viewport_profiles": {
+    "slice_method": "width_uniform_top_bottom_with_center_water_stretch",
+    "source_y_boundaries_px": [0, 500, 1150, 1685],
+    "source_y_boundaries_norm": [0.0, 0.296736, 0.682493, 1.0],
+    "supported_ratios": ["9:16", "9:18", "9:19.5", "9:20", "9:21"]
+  },
+  "normalized_coordinates": {
+    "sunlight_origin": [0.94, 0.04],
+    "sunlight_direction": [-0.78, 0.625],
+    "surface_ripples_y_range": [0.0, 0.11],
+    "caustics_y_range": [0.64, 1.0]
+  },
+  "safe_content_regions": {
+    "center_quiet_corridor_x": [0.20, 0.80],
+    "center_quiet_corridor_y": [0.24, 0.72],
+    "bubble_left_spawn_x": [0.04, 0.20],
+    "bubble_right_spawn_x": [0.80, 0.96]
+  },
+  "renderer_profiles": [
+    {
+      "tab_id": "TAB01",
+      "profile_id": "LIGHTWEIGHT_AMBIENT",
+      "title": "01 轻量自然微动",
+      "target_fps": 60,
+      "uses_agsl": false,
+      "default_bubble_count": 10
+    },
+    {
+      "tab_id": "TAB02",
+      "profile_id": "OPTICAL_WATER_2_5D",
+      "title": "02 2.5D通透水境",
+      "target_fps": 60,
+      "uses_agsl": true,
+      "shader_asset": "global_water_v1/shaders/global_water_tab02.agsl",
+      "default_bubble_count": 15
+    },
+    {
+      "tab_id": "TAB03",
+      "profile_id": "ADVANCED_REALTIME_OPTICS",
+      "title": "03 高保真实时光学",
+      "target_fps": 60,
+      "fallback_fps": 30,
+      "uses_agsl": true,
+      "shader_asset": "global_water_v1/shaders/global_water_tab03.agsl",
+      "default_bubble_count": 20
+    }
+  ],
+  "fallback_assets": {
+    "9x16": {
+      "asset_path": "global_water_v1/variants/global_water_background_v2_1_9x16.png",
+      "sha256": "152d93ffa83f1c46d0ce97d87f9b86c3cb3be22f988d5ddf0a7ed589dc806c69"
+    },
+    "9x18": {
+      "asset_path": "global_water_v1/variants/global_water_background_v2_1_9x18.png",
+      "sha256": "c48a69a30621a814ca65c8a5b01e91eebd960a9898a894b01341a0d9c03ee455"
+    },
+    "9x19.5": {
+      "asset_path": "global_water_v1/variants/global_water_background_v2_1_9x19_5.png",
+      "sha256": "af751e594e1a6ec9e0cbb884665c968e02f6eeb4254896a14c9916cf086fe94e"
+    },
+    "9x20": {
+      "asset_path": "global_water_v1/variants/global_water_background_v2_1_9x20.png",
+      "sha256": "d249ba5be781394e357446191b5ff96fe9b22200d86cd26d9904ef6eaa0cd6cb"
+    },
+    "9x21": {
+      "asset_path": "global_water_v1/variants/global_water_background_v2_1_9x21.png",
+      "sha256": "26c5ad7dc1aa77ea83807c2ce296a822ffde2eb29ed3174129f1280566e91646"
+    }
+  },
+  "source_attributions": [
+    {
+      "repo": "pan277942135/Yujian_App_Aistudio",
+      "commit": "88ee37aa44b57b8346393bc77a21617392e7514a",
+      "license": "Project Internal",
+      "notes": "Frozen GLOBAL_WATER_BACKGROUND_V2_1 master, 3-band slice geometry, AmbientController, LakeGlass AGSL host pattern"
+    },
+    {
+      "repo": "AndreFrelicot/paper-shaders-android",
+      "commit": "fc2d75d4dad54b63bbb07df16d8a2d9a2cc467f3",
+      "license": "Apache-2.0",
+      "notes": "GodRays angular ray modulation and WaterAgsl caustic layering patterns"
+    },
+    {
+      "repo": "ethanfox/water-caustics",
+      "commit": "de856eec62819b7c4176366db73b8fd37a1b1455",
+      "license": "MIT",
+      "notes": "Non-tiling rotated domain-warped ridge caustic field"
+    },
+    {
+      "repo": "Aureliengmz/clearwater",
+      "commit": "4bc826134321043a25df3c2b6fed16fb7b9241e8",
+      "license": "MIT",
+      "notes": "Schlick/exact Fresnel reflection and subtle shallow-water optical refraction"
+    },
+    {
+      "repo": "styropyr0/PrismalAGSL",
+      "commit": "a5d466c64b8b3195b083b6ef5630a27dcf9b3794",
+      "license": "MIT / Apache-2.0",
+      "notes": "Droplet dome magnification refraction and directional SDF specular rim"
+    },
+    {
+      "repo": "AndroidPoet/mirage",
+      "commit": "9da9b00f678d57ce989838ac513ffa88a11b038",
+      "license": "Apache-2.0",
+      "notes": "Ashima 2D simplex noise AGSL utility"
+    }
+  ]
+}

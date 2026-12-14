@@ -1,0 +1,267 @@
+// Tab 03: Advanced Realtime Optics (Visual Ceiling Lab)
+// Reuses and adapts:
+// - ethanfox/water-caustics (MIT): dual-field surface & bottom continuous caustics
+// - AndreFrelicot/paper-shaders-android (Apache-2.0): GodRays angular volumetric scattering & water waves
+// - Aureliengmz/clearwater (MIT): Schlick Fresnel reflection & shallow-water refraction
+// - styropyr0/PrismalAGSL (MIT/Apache-2.0): droplet dome magnification & directional SDF specular
+// - AndroidPoet/mirage (Apache-2.0): Ashima 2D simplex noise
+
+uniform shader inputImage;
+uniform shader sunlightMask;
+uniform shader causticsMask;
+
+uniform float2 surfaceSize;
+uniform float2 maskSize;
+uniform float2 masterSize;
+uniform float2 cropOffset;
+uniform float sceneScale;
+uniform float useThreeSlice;
+uniform float bandTopSrc;
+uniform float bandBottomSrc;
+uniform float bandTopDst;
+uniform float bandBottomDst;
+
+uniform float elapsedSeconds;
+uniform float sunlightEnabled;
+uniform float sunlightStrength;
+uniform float causticsEnabled;
+uniform float causticsStrength;
+uniform float refractionEnabled;
+uniform float refractionStrength;
+uniform float bubblesEnabled;
+uniform float resolutionScale;
+
+// Up to 8 hero SDF bubbles passed in normalized viewport coordinates (nx, ny, radiusNormX, rotRad)
+uniform float4 heroBubble0;
+uniform float4 heroBubble1;
+uniform float4 heroBubble2;
+uniform float4 heroBubble3;
+uniform float4 heroBubble4;
+uniform float4 heroBubble5;
+uniform float4 heroBubble6;
+uniform float4 heroBubble7;
+// Alpha/visibility & sunlight exposure for hero bubbles (packed: a0..3 in alphaA, a4..7 in alphaB)
+uniform float4 heroAlphaA;
+uniform float4 heroAlphaB;
+
+float2 rotateField(float2 p, float angle) {
+    float c = cos(angle);
+    float s = sin(angle);
+    return float2(c * p.x - s * p.y, s * p.x + c * p.y);
+}
+
+float3 permute3(float3 x) {
+    return mod(((x * 34.0) + 1.0) * x, 289.0);
+}
+
+float simplexNoise(float2 v) {
+    const float4 C = float4(0.211324865405187, 0.366025403784439,
+                            -0.577350269189626, 0.024390243902439);
+    float2 i = floor(v + dot(v, C.yy));
+    float2 x0 = v - i + dot(i, C.xx);
+    float2 i1 = x0.x > x0.y ? float2(1.0, 0.0) : float2(0.0, 1.0);
+    float4 x12 = x0.xyxy + C.xxzz;
+    x12.xy -= i1;
+    i = mod(i, 289.0);
+    float3 p = permute3(permute3(i.y + float3(0.0, i1.y, 1.0))
+                        + i.x + float3(0.0, i1.x, 1.0));
+    float3 m = max(0.5 - float3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), 0.0);
+    m *= m;
+    m *= m;
+    float3 x = 2.0 * fract(p * C.www) - 1.0;
+    float3 h = abs(x) - 0.5;
+    float3 ox = floor(x + 0.5);
+    float3 a0 = x - ox;
+    m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);
+    float3 g;
+    g.x = a0.x * x0.x + h.x * x0.y;
+    g.yz = a0.yz * x12.xz + h.yz * x12.yw;
+    return 130.0 * dot(m, g);
+}
+
+float causticOctave(float2 uv, float t, float fi) {
+    float2 p = rotateField(uv, 0.41 + fi * 2.39996323);
+    for (int k = 0; k < 2; k++) {
+        float fk = float(k);
+        float2 warp = float2(
+            sin(p.y * (1.17 + fi * 0.19 + fk * 0.13) + p.x * (0.23 + fi * 0.07) + t * (0.31 + fi * 0.05) + fi * 1.61 + fk),
+            cos(p.x * (0.89 + fi * 0.17 + fk * 0.11) - p.y * (0.29 + fi * 0.09) - t * (0.27 + fi * 0.04) + fi * 1.13)
+        );
+        p += warp * (0.46 / (1.0 + fi * 0.16 + fk * 0.11));
+    }
+    float2 d1 = float2(1.00 + fi * 0.21, 0.33 + fi * 0.13);
+    float2 d2 = float2(-0.51 - fi * 0.11, 1.09 + fi * 0.08);
+    float ridge = sin(dot(p, d1) + t * 0.09) * sin(dot(p, d2) - t * 0.07);
+    return 0.165 / (abs(ridge) * 5.6 + 0.22);
+}
+
+float causticField3(float2 uv, float t) {
+    float2 p = uv + float2(sin(uv.y * 0.37 + t * 0.20) * 0.40,
+                           cos(uv.x * 0.31 - t * 0.16) * 0.40);
+    float a = causticOctave(p, t, 0.0);
+    float2 p2 = rotateField(p * 1.61803399 + float2(1.83, -1.27), 1.17809725);
+    float b = causticOctave(p2, t * 0.79, 1.0);
+    float2 p3 = rotateField(p * 2.61803399 + float2(2.54, -0.74), 1.54809725);
+    float c = causticOctave(p3, t * 0.62, 2.0);
+    float acc = max(a * 1.12, b * 0.78) + c * 0.32;
+    return pow(clamp(acc, 0.0, 1.95), 1.45);
+}
+
+// Clearwater Schlick Fresnel approximation for water-air interface
+float schlickFresnel(float cosTheta, float f0) {
+    return f0 + (1.0 - f0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+}
+
+float2 fragToNormalizedMaster(float2 fragCoord) {
+    if (useThreeSlice > 0.5) {
+        float nx = clamp(fragCoord.x / max(surfaceSize.x, 1.0), 0.0, 1.0);
+        float y = fragCoord.y;
+        float srcY;
+        if (y <= bandTopDst) {
+            srcY = (y / max(bandTopDst, 1.0)) * bandTopSrc;
+        } else if (y >= bandBottomDst) {
+            float botSpan = max(surfaceSize.y - bandBottomDst, 1.0);
+            srcY = bandBottomSrc + ((y - bandBottomDst) / botSpan) * (masterSize.y - bandBottomSrc);
+        } else {
+            float midSpan = max(bandBottomDst - bandTopDst, 1.0);
+            srcY = bandTopSrc + ((y - bandTopDst) / midSpan) * (bandBottomSrc - bandTopSrc);
+        }
+        return float2(nx, clamp(srcY / max(masterSize.y, 1.0), 0.0, 1.0));
+    } else {
+        float safeScale = max(sceneScale, 0.0001);
+        float2 masterPx = (fragCoord - cropOffset) / safeScale;
+        return clamp(masterPx / max(masterSize, float2(1.0)), float2(0.0), float2(1.0));
+    }
+}
+
+// PrismalAGSL-style SDF bubble refraction + directional specular evaluation
+half3 shadeSdfBubble(
+    float2 fragCoord,
+    float2 viewUv,
+    float aspect,
+    float4 bubble,
+    float alpha,
+    half3 currentRgb,
+    float sunMask
+) {
+    if (alpha <= 0.01 || bubble.z <= 0.001) return currentRgb;
+    float2 centerPx = bubble.xy * surfaceSize;
+    float radiusPx = max(bubble.z * surfaceSize.x, 2.0);
+    float2 p = fragCoord - centerPx;
+    // Subtle organic rotation/wobble ellipse (1.03x / 0.97x)
+    float2 pr = rotateField(p, bubble.w);
+    pr.x *= 0.96;
+    pr.y *= 1.04;
+    float dist = length(pr);
+    if (dist > radiusPx + 2.0) return currentRgb;
+
+    float aa = 1.0 - smoothstep(radiusPx - 1.5, radiusPx + 1.2, dist);
+    float rNorm = clamp(dist / radiusPx, 0.0, 1.0);
+    // Prismal droplet_magnify dome height + edge normal
+    float dome = sqrt(max(0.0, 1.0 - rNorm * rNorm));
+    float2 n2 = dist > 0.001 ? normalize(pr) : float2(0.0, -1.0);
+
+    // Local refractive sampling of background image behind the bubble
+    float bulge = 0.28;
+    float refractOffset = (1.0 - dome) * radiusPx * bulge * clamp(refractionStrength, 0.2, 1.0);
+    float2 refractCoord = clamp(
+        fragCoord - n2 * refractOffset,
+        float2(0.0),
+        max(surfaceSize - float2(1.0), float2(0.0))
+    );
+    half3 refractedBg = inputImage.eval(refractCoord).rgb;
+
+    // Fresnel rim + Prismal directional specular aligned toward upper-right sunlight (0.78, -0.625)
+    float fresnel = schlickFresnel(dome, 0.04);
+    float2 lightDir = normalize(float2(0.76, -0.65));
+    float dirSpec = pow(max(0.0, dot(n2, lightDir)), 6.0) * smoothstep(0.35, 0.95, rNorm);
+    float secondarySpec = pow(max(0.0, dot(n2, -lightDir)), 8.0) * smoothstep(0.55, 0.98, rNorm) * 0.35;
+
+    half3 filmColor = mix(refractedBg, refractedBg * half3(0.95, 1.03, 1.06) + half3(0.06, 0.12, 0.14), half(fresnel * 0.55));
+    float sunBoost = 1.0 + sunMask * 0.45;
+    filmColor += half3(0.85, 0.96, 1.0) * half((dirSpec * 0.62 + secondarySpec) * sunBoost);
+    // Delicate translucent outer rim
+    float rim = smoothstep(0.76, 0.94, rNorm) * (1.0 - smoothstep(0.94, 1.0, rNorm));
+    filmColor += half3(0.55, 0.85, 0.95) * half(rim * 0.24 * sunBoost);
+
+    return mix(currentRgb, clamp(filmColor, 0.0, 1.0), half(aa * alpha));
+}
+
+half4 main(float2 fragCoord) {
+    // Dynamic resolution step: quantize subtle procedural fields when resolutionScale < 1.0
+    // while keeping crisp background sampling
+    float resFactor = clamp(resolutionScale, 0.5, 1.0);
+    float2 procCoord = resFactor < 0.99 ? (floor(fragCoord * resFactor) + 0.5) / resFactor : fragCoord;
+
+    float2 normUv = fragToNormalizedMaster(procCoord);
+    float2 maskCoord = clamp(normUv * maskSize, float2(0.5), max(maskSize - float2(0.5), float2(0.5)));
+
+    float sunMask = sunlightMask.eval(maskCoord).r;
+    float causMask = causticsMask.eval(maskCoord).r;
+    float t = elapsedSeconds;
+
+    // 1. Continuous dual-field water refraction (surface ripples move differently from deep caustics)
+    float surfaceBand = smoothstep(0.15, 0.0, normUv.y);
+    float midMask = 1.0 - smoothstep(0.22, 0.38, normUv.y) * (1.0 - smoothstep(0.60, 0.72, normUv.y));
+    float2 sampleCoord = fragCoord;
+    if (refractionEnabled > 0.5 && refractionStrength > 0.001) {
+        float surfWave = simplexNoise(normUv * float2(9.0, 14.0) + float2(t * 0.22, -t * 0.14));
+        float deepWave = simplexNoise(normUv * float2(5.5, 6.5) + float2(-t * 0.10, t * 0.09));
+        float dispAmp = clamp(refractionStrength, 0.0, 1.0) * (surfaceBand * 4.5 + causMask * 3.0 + midMask * 0.9);
+        float2 disp = float2(surfWave * 0.75 + deepWave * 0.35, deepWave * 0.65 - surfWave * 0.25) * dispAmp;
+        sampleCoord = clamp(fragCoord + disp, float2(0.0), max(surfaceSize - float2(1.0), float2(0.0)));
+    }
+
+    half4 base = inputImage.eval(sampleCoord);
+
+    // 2. Volumetric upper-right sunlight scattering (Paper Shaders GodRays angular modulation)
+    float sunDelta = 0.0;
+    if (sunlightEnabled > 0.5 && sunlightStrength > 0.001 && sunMask > 0.005) {
+        float2 origin = float2(0.94, 0.04);
+        float2 d = normUv - origin;
+        float r = length(d);
+        float a = atan(d.y, d.x);
+        float ray1 = 0.5 + 0.5 * simplexNoise(float2(a * 5.2 + t * 0.055, r * 2.0 - t * 0.06));
+        float ray2 = 0.5 + 0.5 * simplexNoise(float2(a * 9.5 - t * 0.04, r * 3.8 - t * 0.045));
+        float volumetric = pow(clamp(ray1 * 0.62 + ray2 * 0.38, 0.0, 1.0), 1.35);
+        float pulse = 0.5 + 0.5 * sin(t * 0.55);
+        sunDelta = ((volumetric - 0.38) * 0.85 + (pulse - 0.45) * 0.25)
+                 * clamp(sunlightStrength, 0.0, 1.0) * 0.20 * sunMask;
+    }
+
+    // 3. Dual-field continuous caustics (surface shimmer + bottom caustics with distinct motion)
+    float causDelta = 0.0;
+    if (causticsEnabled > 0.5 && causticsStrength > 0.001) {
+        if (causMask > 0.005) {
+            float2 bottomUv = (normUv * 2.0 - float2(1.0)) * float2(1.5, 2.4);
+            float cBottom = causticField3(bottomUv, t * 0.46);
+            float veins = smoothstep(0.16, 1.08, cBottom);
+            causDelta += (veins - 0.35) * clamp(causticsStrength, 0.0, 1.0) * 0.21 * causMask;
+        }
+        if (surfaceBand > 0.01) {
+            float2 topUv = (normUv * 2.0 - float2(1.0)) * float2(2.1, 3.2);
+            float cTop = causticField3(topUv, -t * 0.52);
+            float topVeins = smoothstep(0.24, 1.06, cTop);
+            causDelta += (topVeins - 0.36) * clamp(causticsStrength, 0.0, 1.0) * 0.11 * surfaceBand;
+        }
+    }
+
+    half3 warmTint = mix(half3(1.0, 1.0, 1.0), half3(1.05, 1.025, 0.955), clamp(sunMask * 0.85, 0.0, 1.0));
+    half3 color = clamp(base.rgb * (1.0 + sunDelta + causDelta) * warmTint, 0.0, 1.0);
+
+    // 4. SDF refractive hero bubbles (PrismalAGSL dome + Clearwater Fresnel + directional specular)
+    if (bubblesEnabled > 0.5) {
+        float2 viewUv = fragCoord / max(surfaceSize, float2(1.0));
+        float aspect = surfaceSize.y / max(surfaceSize.x, 1.0);
+        color = shadeSdfBubble(fragCoord, viewUv, aspect, heroBubble0, heroAlphaA.x, color, sunMask);
+        color = shadeSdfBubble(fragCoord, viewUv, aspect, heroBubble1, heroAlphaA.y, color, sunMask);
+        color = shadeSdfBubble(fragCoord, viewUv, aspect, heroBubble2, heroAlphaA.z, color, sunMask);
+        color = shadeSdfBubble(fragCoord, viewUv, aspect, heroBubble3, heroAlphaA.w, color, sunMask);
+        color = shadeSdfBubble(fragCoord, viewUv, aspect, heroBubble4, heroAlphaB.x, color, sunMask);
+        color = shadeSdfBubble(fragCoord, viewUv, aspect, heroBubble5, heroAlphaB.y, color, sunMask);
+        color = shadeSdfBubble(fragCoord, viewUv, aspect, heroBubble6, heroAlphaB.z, color, sunMask);
+        color = shadeSdfBubble(fragCoord, viewUv, aspect, heroBubble7, heroAlphaB.w, color, sunMask);
+    }
+
+    return half4(color, base.a);
+}

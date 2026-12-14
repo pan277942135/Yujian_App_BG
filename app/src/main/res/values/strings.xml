@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">Water Lab</string>
+    <string name="lab_subtitle">Yujian Background Lab V1.0</string>
+    <string name="tab_01_title">01 轻量自然微动</string>
+    <string name="tab_02_title">02 2.5D通透水境</string>
+    <string name="tab_03_title">03 高保真实时光学</string>
+    <string name="action_play">播放</string>
+    <string name="action_pause">暂停</string>
+    <string name="action_reset">重置</string>
+    <string name="action_export_evidence">EXPORT DIAGNOSTIC EVIDENCE</string>
+    <string name="compare_original_master">原始母版对比</string>
+    <string name="deterministic_seed_mode">固定 Seed 对比</string>
+    <string name="cd_toggle_controls">展开或收起参数面板</string>
+    <string name="cd_play_pause">播放或暂停背景动画</string>
+    <string name="cd_reset_params">重置渲染参数</string>
+    <string name="cd_export_evidence">导出诊断证据压缩包</string>
+</resources>
