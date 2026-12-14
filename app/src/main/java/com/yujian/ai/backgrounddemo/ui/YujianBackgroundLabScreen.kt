@@ -57,9 +57,12 @@ import com.example.R
 import com.yujian.ai.backgrounddemo.assets.GlobalWaterSceneAssets
 import com.yujian.ai.backgrounddemo.model.Tab03Version
 import com.yujian.ai.backgrounddemo.model.WaterTabId
+import com.yujian.ai.backgrounddemo.model.SeedMode
 import com.yujian.ai.backgrounddemo.scene3d.gl.WaterBackground3DHost
+import com.yujian.ai.backgrounddemo.scene3d.gl.WaterGLSurfaceView
 import com.yujian.ai.backgrounddemo.scene3d.gl.WaterScene3DRenderer.DebugMode
 import com.yujian.ai.backgrounddemo.telemetry.EvidenceZipExporter
+import com.yujian.ai.backgrounddemo.telemetry.EvidenceZipExporterV2
 import com.yujian.ai.backgrounddemo.telemetry.WaterLabTelemetryRecorder
 import java.util.Locale
 
@@ -75,6 +78,7 @@ fun YujianBackgroundLabScreen(
     var viewportWidth by remember { mutableIntStateOf(1080) }
     var viewportHeight by remember { mutableIntStateOf(2400) }
     var viewportDensity by remember { mutableFloatStateOf(3f) }
+    var v2Host by remember { mutableStateOf<WaterGLSurfaceView?>(null) }
 
     Box(modifier = modifier.fillMaxSize()) {
         // Full-bleed edge-to-edge water background renderer (V1 path: Tab01/Tab02/Tab03-V1).
@@ -122,6 +126,7 @@ fun YujianBackgroundLabScreen(
                 paused = !state.activeParameters.motionEnabled,
                 onReady = { ready, _ -> viewModel.onV2Ready(ready, "") },
                 onFrameStats = { cpu, first -> viewModel.onV2FrameStats(cpu, first) },
+                viewRef = { v2Host = it },
             )
         }
 
@@ -287,6 +292,53 @@ fun YujianBackgroundLabScreen(
                     onV2DriftChange = { viewModel.setV2DriftEnabled(it) },
                     onV2SceneParamChange = { viewModel.updateV2SceneParams(it) },
                     onV2ResetScene = { viewModel.resetV2SceneParams() },
+                    onExportV2Evidence = {
+                        runCatching {
+                            val host = v2Host
+                            if (host == null) {
+                                viewModel.onEvidenceExported(null, "V2 渲染器尚未就绪，无法导出")
+                            } else {
+                                val result = EvidenceZipExporterV2.export(
+                                    context = context,
+                                    recorder = telemetryRecorder,
+                                    scene = host.sceneSnapshot(),
+                                    renderer = host.renderer3d,
+                                    profiler = host.profiler,
+                                    quality = host.quality,
+                                    activeTab = state.activeTab,
+                                    tab03Version = state.tab03Version,
+                                    parameters = state.activeParameters,
+                                    seedMode = state.seedMode,
+                                    snapshot = state.telemetry,
+                                    manifest = loadedAssets?.manifest,
+                                    viewportWidth = viewportWidth,
+                                    viewportHeight = viewportHeight,
+                                    density = viewportDensity,
+                                )
+                                viewModel.onEvidenceExported(
+                                    null,
+                                    "已导出 V2 Evidence: ${result.zipFile.name} (${result.entryCount} 条目, ${result.byteSize / 1024} KiB)",
+                                )
+                                val uri = FileProvider.getUriForFile(
+                                    context,
+                                    "${BuildConfig.APPLICATION_ID}.fileprovider",
+                                    result.zipFile,
+                                )
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "application/zip"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(
+                                    Intent.createChooser(shareIntent, "分享 V2 诊断证据包")
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }
+                        }.onFailure { err ->
+                            telemetryRecorder.recordError("V2 Evidence export failed: ${err.message}")
+                            viewModel.onEvidenceExported(null, "V2 导出失败: ${err.message}")
+                        }
+                    },
                 )
             }
 

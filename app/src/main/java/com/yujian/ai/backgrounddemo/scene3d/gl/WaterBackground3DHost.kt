@@ -16,6 +16,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.yujian.ai.backgrounddemo.scene3d.WaterScene3D
 import com.yujian.ai.backgrounddemo.scene3d.WaterSceneParams
 import com.yujian.ai.backgrounddemo.scene3d.gl.WaterScene3DRenderer.DebugMode
+import com.yujian.ai.backgrounddemo.scene3d.quality.WaterQualityController
+import com.yujian.ai.backgrounddemo.scene3d.telemetry.WaterFrameProfiler
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
@@ -34,6 +36,11 @@ class WaterGLSurfaceView @JvmOverloads constructor(
 
     private val scene3d = WaterScene3D()
     val renderer3d = WaterScene3DRenderer(scene3d)
+    val profiler = WaterFrameProfiler()
+    val quality = WaterQualityController()
+
+    /** Snapshot handles for V2 evidence export (captured off the GL thread). */
+    fun sceneSnapshot(): WaterScene3D = scene3d
 
     @Volatile
     var params: WaterSceneParams = WaterSceneParams()
@@ -95,6 +102,7 @@ fun WaterBackground3DHost(
     frozenTimeSeconds: Float? = null,
     onReady: ((Boolean, String) -> Unit)? = null,
     onFrameStats: ((Float, Boolean) -> Unit)? = null,
+    viewRef: (WaterGLSurfaceView) -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -117,7 +125,7 @@ fun WaterBackground3DHost(
     }
 
     AndroidView(
-        factory = { host },
+        factory = { host.also(viewRef) },
         modifier = modifier,
         update = { view ->
             view.onReady = onReady

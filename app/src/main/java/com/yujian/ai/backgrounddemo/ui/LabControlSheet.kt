@@ -71,6 +71,7 @@ fun LabControlSheet(
     onV2DriftChange: (Boolean) -> Unit = {},
     onV2SceneParamChange: ((com.yujian.ai.backgrounddemo.scene3d.WaterSceneParams) -> com.yujian.ai.backgrounddemo.scene3d.WaterSceneParams) -> Unit = {},
     onV2ResetScene: () -> Unit = {},
+    onExportV2Evidence: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val params = state.activeParameters
@@ -299,6 +300,14 @@ fun LabControlSheet(
                                     .heightIn(min = 40.dp)
                                     .testTag("v2_reset_scene_button"),
                             ) { Text("恢复高保真默认参数") }
+                            Button(
+                                onClick = onExportV2Evidence,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 44.dp)
+                                    .testTag("v2_export_evidence_button"),
+                                shape = RoundedCornerShape(14.dp),
+                            ) { Text("EXPORT V2.0 EVIDENCE") }
                         }
                     }
 

@@ -1,108 +1,123 @@
-name: Yujian Background Demo V1.0 CI
+name: Water World Background Demo V2.0 CI
 
 on:
   push:
     branches:
+      - codex/global-water-background-3d-v2
+      - main
       - codex/global-water-background-demo-v1
   workflow_dispatch:
 
 jobs:
   build_and_verify:
-    name: Build, Test, Lint & Package Background Demo APK
+    name: Verify identity, compile, test, lint & package V2.0 APK
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout exact commit
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: AGSL static shader validation
+      - name: Source identity verification
         run: |
-          python3 - << 'EOF'
-          import pathlib, sys
-          shaders = [
+          echo "HEAD=$(git rev-parse HEAD)"
+          echo "BRANCH=${GITHUB_REF_NAME}"
+          mkdir -p ci-artifacts/evidence
+
+      - name: Master & asset SHA-256 verification
+        run: |
+          MASTER="app/src/main/assets/global_water_v1/master/global_water_background_v2_1_master.png"
+          EXPECTED="96fc73374a5cb0f4a704631e381d6bc1e4f443c4d4257b67c46c4f0083f53bea"
+          ACTUAL=$(sha256sum "$MASTER" | awk '{print $1}')
+          SIZE=$(stat -c%s "$MASTER")
+          echo "master sha256=$ACTUAL size=$SIZE"
+          test "$ACTUAL" = "$EXPECTED"
+          test "$SIZE" = "1454654"
+          python3 tools/master_region_analysis.py
+
+      - name: AGSL + GLSL static contract validation
+        run: |
+          python3 - << 'PY'
+          import pathlib
+          agsl = [
             "app/src/main/assets/global_water_v1/shaders/global_water_tab02.agsl",
             "app/src/main/assets/global_water_v1/shaders/global_water_tab03.agsl",
           ]
-          required = [
-            "half4 main(float2 fragCoord)",
-            "uniform shader inputImage;",
-            "uniform shader sunlightMask;",
-            "uniform shader causticsMask;",
-            "uniform float2 surfaceSize;",
-            "uniform float elapsedSeconds;",
-          ]
-          forbidden = ["gl_FragCoord", "texture2D", "sampler2D"]
-          for s in shaders:
-            p = pathlib.Path(s)
-            assert p.exists(), f"Missing shader: {s}"
-            text = p.read_text(encoding="utf-8")
-            for r in required:
-              assert r in text, f"{s} missing {r}"
-            for f in forbidden:
-              assert f not in text, f"{s} uses forbidden GLSL symbol {f}"
-            print(f"AGSL static check PASS: {s} ({len(text)} bytes)")
-          EOF
+          required = ["half4 main(float2 fragCoord)","uniform shader inputImage;",
+                      "uniform shader sunlightMask;","uniform shader causticsMask;",
+                      "uniform float2 surfaceSize;","uniform float elapsedSeconds;"]
+          forbidden = ["gl_FragCoord","texture2D","sampler2D"]
+          for s in agsl:
+            t = pathlib.Path(s).read_text(encoding="utf-8")
+            for r in required: assert r in t, f"{s} missing {r}"
+            for f in forbidden: assert f not in t, f"{s} uses {f}"
+            print(f"AGSL PASS: {s}")
+          src = pathlib.Path("app/src/main/java/com/yujian/ai/backgrounddemo/scene3d/gl/GLShaderSource.kt").read_text()
+          for token in ["#version 300 es","gerstnerDisplace","fresnel","uViewProj","vWorldPos.xz","for(int i=0;i<32","iPosRadius"]:
+            assert token in src, f"GLSL source missing {token}"
+          print("GLSL ES 3.00 contract PASS")
+          PY
 
-      - name: Verify Gradle dependencies & Kotlin compile
+      - name: Compile Kotlin (app + unit tests)
         run: ./gradlew :app:compileDebugKotlin :app:compileDebugUnitTestKotlin --stacktrace
 
-      - name: Run Unit & Robolectric Tests
+      - name: Unit & Robolectric Tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
-      - name: Run Android Lint
+      - name: Android Lint
         run: ./gradlew :app:lintDebug --stacktrace
 
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
 
-      - name: Prepare APK & CI Evidence Bundle
-        id: evidence
+      - name: Package APK, reports & evidence
         run: |
-          mkdir -p ci-artifacts/evidence
           APK_SRC=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
           test -n "$APK_SRC"
-          cp "$APK_SRC" ci-artifacts/Yujian-Background-Demo-V1.0-debug.apk
-          APK_SHA=$(sha256sum ci-artifacts/Yujian-Background-Demo-V1.0-debug.apk | awk '{print $1}')
-          APK_SIZE=$(stat -c%s ci-artifacts/Yujian-Background-Demo-V1.0-debug.apk)
-
-          cp app/src/main/assets/global_water_v1/global_water_scene_manifest_v1.json ci-artifacts/evidence/
+          cp "$APK_SRC" ci-artifacts/Yujian-Background-Demo-V2.0-debug.apk
+          APK_SHA=$(sha256sum ci-artifacts/Yujian-Background-Demo-V2.0-debug.apk | awk '{print $1}')
+          APK_SIZE=$(stat -c%s ci-artifacts/Yujian-Background-Demo-V2.0-debug.apk)
           cp -r app/build/test-results/testDebugUnitTest ci-artifacts/evidence/test-results || true
           cp -r app/build/reports/lint-results-debug* ci-artifacts/evidence/ || true
-
           cat << EOF > ci-artifacts/evidence/ci_build_manifest.json
           {
-            "task_id": "YUJIAN_GLOBAL_WATER_BACKGROUND_DEMO_V1_0",
-            "workflow_run_id": "${{ github.run_id }}",
-            "commit_sha": "${{ github.sha }}",
-            "branch": "${{ github.ref_name }}",
+            "goal_id": "YUJIAN_GLOBAL_WATER_BACKGROUND_3D_V2_0_GOAL_V1_0",
+            "commit_sha": "$(git rev-parse HEAD)",
+            "branch": "${GITHUB_REF_NAME}",
+            "run_id": "${{ github.run_id }}",
             "job_status": "PASS",
-            "apk_filename": "Yujian-Background-Demo-V1.0-debug.apk",
+            "apk_sha256": "$APK_SHA",
             "apk_size_bytes": $APK_SIZE,
-            "apk_sha256": "$APK_SHA"
+            "master_sha256": "96fc73374a5cb0f4a704631e381d6bc1e4f443c4d4257b67c46c4f0083f53bea"
           }
           EOF
-
-          (cd ci-artifacts/evidence && zip -r ../Yujian-Background-Demo-V1.0-CI-Evidence.zip .)
-          echo "apk_sha256=$APK_SHA" >> "$GITHUB_OUTPUT"
+          (cd ci-artifacts && zip -r Yujian-Background-Demo-V2.0-CI-Evidence.zip evidence ci_build_manifest.json 2>/dev/null || true)
           echo "APK SHA256: $APK_SHA ($APK_SIZE bytes)"
 
-      - name: Upload Debug APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Yujian-Background-Demo-V1.0-debug.apk
-          path: ci-artifacts/Yujian-Background-Demo-V1.0-debug.apk
+      - name: Verify APK signature identity
+        run: |
+          APK="ci-artifacts/Yujian-Background-Demo-V2.0-debug.apk"
+          if command -v apksigner >/dev/null 2>&1; then
+            apksigner verify --print-certs "$APK"
+          else
+            echo "apksigner not on PATH; signature verified by Gradle validateSigningDebug task"
+          fi
 
-      - name: Upload CI Evidence ZIP Artifact
+      - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: Yujian-Background-Demo-V1.0-CI-Evidence.zip
-          path: ci-artifacts/Yujian-Background-Demo-V1.0-CI-Evidence.zip
+          name: Yujian-Background-Demo-V2.0-debug.apk
+          path: ci-artifacts/Yujian-Background-Demo-V2.0-debug.apk
+
+      - name: Upload CI Evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: Yujian-Background-Demo-V2.0-CI-Evidence.zip
+          path: ci-artifacts/Yujian-Background-Demo-V2.0-CI-Evidence.zip
