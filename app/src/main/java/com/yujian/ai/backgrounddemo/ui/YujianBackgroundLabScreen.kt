@@ -109,8 +109,18 @@ fun YujianBackgroundLabScreen(
                     com.yujian.ai.backgrounddemo.model.Water3DDebugMode.DEPTH -> DebugMode.DEPTH
                     com.yujian.ai.backgrounddemo.model.Water3DDebugMode.NORMAL -> DebugMode.NORMAL
                     com.yujian.ai.backgrounddemo.model.Water3DDebugMode.WIREFRAME -> DebugMode.WIREFRAME
+                    com.yujian.ai.backgrounddemo.model.Water3DDebugMode.CAUSTICS_ONLY -> DebugMode.CAUSTICS_ONLY
+                    com.yujian.ai.backgrounddemo.model.Water3DDebugMode.OPTICS_ONLY -> DebugMode.OPTICS_ONLY
                 },
-                driftEnabled = state.v2DriftEnabled,
+                params = state.v2SceneParams.copy(
+                    driftEnabled = state.v2DriftEnabled,
+                    refraction = state.activeParameters.refractionStrength,
+                    causticsStrength = state.activeParameters.causticsStrength,
+                    volumetricStrength = state.activeParameters.sunlightStrength,
+                    volumetricEnabled = state.activeParameters.sunlightEnabled,
+                    clarity = state.activeParameters.refractionStrength.let { 0.6f + it },
+                    bubblesEnabled = state.activeParameters.bubblesEnabled,
+                ),
                 paused = !state.activeParameters.motionEnabled,
                 onReady = { ready, _ -> viewModel.onV2Ready(ready, "") },
                 onFrameStats = { cpu, first -> viewModel.onV2FrameStats(cpu, first) },
@@ -277,6 +287,8 @@ fun YujianBackgroundLabScreen(
                     onTab03VersionChange = { viewModel.setTab03Version(it) },
                     onV2DebugModeChange = { viewModel.setV2DebugMode(it) },
                     onV2DriftChange = { viewModel.setV2DriftEnabled(it) },
+                    onV2SceneParamChange = { viewModel.updateV2SceneParams(it) },
+                    onV2ResetScene = { viewModel.resetV2SceneParams() },
                 )
             }
 

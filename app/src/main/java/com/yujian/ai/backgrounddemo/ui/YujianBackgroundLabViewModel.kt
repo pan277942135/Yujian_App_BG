@@ -6,6 +6,7 @@ import com.yujian.ai.backgrounddemo.model.SeedMode
 import com.yujian.ai.backgrounddemo.model.Tab03Version
 import com.yujian.ai.backgrounddemo.model.Water3DDebugMode
 import com.yujian.ai.backgrounddemo.model.WaterRenderParameters
+import com.yujian.ai.backgrounddemo.scene3d.WaterSceneParams
 import com.yujian.ai.backgrounddemo.model.WaterTabId
 import com.yujian.ai.backgrounddemo.telemetry.EvidenceExportResult
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,6 +37,7 @@ data class WaterLabUiState(
     val v2Ready: Boolean = false,
     val v2CpuSubmitMs: Float = 0f,
     val v2FirstFrameDrawn: Boolean = false,
+    val v2SceneParams: WaterSceneParams = WaterSceneParams(),
 ) {
     val activeParameters: WaterRenderParameters
         get() = parametersByTab[activeTab] ?: WaterRenderParameters.defaultsFor(activeTab)
@@ -138,5 +140,13 @@ class YujianBackgroundLabViewModel : ViewModel() {
         _uiState.update {
             it.copy(v2CpuSubmitMs = cpuSubmitMs, v2FirstFrameDrawn = firstFrame)
         }
+    }
+
+    fun updateV2SceneParams(transform: (WaterSceneParams) -> WaterSceneParams) {
+        _uiState.update { it.copy(v2SceneParams = transform(it.v2SceneParams)) }
+    }
+
+    fun resetV2SceneParams() {
+        _uiState.update { it.copy(v2SceneParams = WaterSceneParams(), v2DebugMode = Water3DDebugMode.NEUTRAL) }
     }
 }

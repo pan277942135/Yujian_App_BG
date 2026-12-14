@@ -2,46 +2,36 @@ package com.yujian.ai.backgrounddemo.scene3d.gl
 
 import android.opengl.GLES30
 import com.yujian.ai.backgrounddemo.scene3d.WaterScene3D
-import com.yujian.ai.backgrounddemo.scene3d.mesh.MeshData
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 
 /**
  * Real GLES3 renderer for Water World V2.
  *
- * Executed pass graph (Round01):
+ * Executed pass graph (Round01 + Round02):
  *   P01 Scene update (scene.updateScene)
- *   P02 Uniform update (camera viewProj, time, light)
- *   P03 Floor geometry (depth-tested)
- *   P03b Surface geometry (depth-tested)
- *   P04 Depth attachment (default framebuffer depth buffer + offscreen FBO depth for evidence)
- *   Debug overlays: wireframe (GL_LINES), depth viz, normal viz, pass preview
+ *   P02 Camera/light/wave/medium uniform update from the single scene
+ *   P03 Floor geometry with WORLD-SPACE caustics shading (depth-tested)
+ *   P03b Surface geometry with Fresnel/refraction/TIR + detail normal + medium attenuation
+ *   P04 Depth attachment (offscreen FBO with depth24 + default framebuffer)
+ *   Debug overlays: wireframe (GL_LINES), linear depth, normals
  *
- * Round02-04 extend this with surface optics / caustics / medium / volumetric FBO / bubbles.
+ * Round03 adds low-res volumetric FBO + 3D bubbles; Round04 adds full profiler/quality.
  */
 class WaterScene3DRenderer(val scene: WaterScene3D) {
 
     enum class DebugMode(val code: Int) {
-        NEUTRAL(0), DEPTH(1), NORMAL(2), WIREFRAME(3);
+        NEUTRAL(0), DEPTH(1), NORMAL(2), WIREFRAME(3), CAUSTICS_ONLY(4), OPTICS_ONLY(5);
 
         companion object { fun from(code: Int) = entries.find { it.code == code } ?: NEUTRAL }
     }
 
     private val res = WaterGpuResourceManager()
-    private var program = 0
-    private var edgeProgram = 0
+    private var neutralProgram = 0
+    private var surfaceOpticsProgram = 0
+    private var causticsProgram = 0
+    private var wireProgram = 0
     private var surfaceGpu: WaterGpuResourceManager.MeshGpu? = null
     private var floorGpu: WaterGpuResourceManager.MeshGpu? = null
     private var depthFbo: WaterGpuResourceManager.FboGpu? = null
-
-    private var uViewProj = -1
-    private var uTime = -1
-    private var uDeform = -1
-    private var uDebugMode = -1
-    private var uNear = -1
-    private var uFar = -1
-    private var uBaseColor = -1
-    private var uModel = -1
 
     var ready: Boolean = false
         private set
@@ -51,44 +41,34 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         private set
     var debugMode: DebugMode = DebugMode.NEUTRAL
     var evidenceFboEnabled: Boolean = true
-
-    // Pass timing accumulators (CPU measurement only; GPU timer query added in Round04).
+    var opticsEnabled: Boolean = true
     var lastCpuSubmitMs: Float = 0f
         private set
 
-    /** Initialize GPU objects. Must run on the GLES render thread with a current context. */
+    private val passOrder = mutableListOf<String>()
+
     fun init(width: Int, height: Int) {
         if (ready) return
         val t0 = System.nanoTime()
-        program = res.compileProgram(GLShaderSource.SURFACE_VERTEX, GLShaderSource.DEPTH_FRAGMENT)
-        edgeProgram = res.compileProgram(GLShaderSource.SURFACE_VERTEX, GLShaderSource.SURFACE_EDGE_FRAGMENT)
-        if (program == 0 || edgeProgram == 0) {
+        neutralProgram = res.compileProgram(GLShaderSource.SURFACE_VERTEX, GLShaderSource.DEPTH_FRAGMENT)
+        surfaceOpticsProgram = res.compileProgram(GLShaderSource.SURFACE_VERTEX, GLShaderSource.SURFACE_OPTICS_FRAGMENT)
+        causticsProgram = res.compileProgram(GLShaderSource.SURFACE_VERTEX, GLShaderSource.WORLD_CAUSTICS_FRAGMENT)
+        wireProgram = res.compileProgram(GLShaderSource.SURFACE_VERTEX, GLShaderSource.SURFACE_EDGE_FRAGMENT)
+        if (neutralProgram == 0 || surfaceOpticsProgram == 0 || causticsProgram == 0 || wireProgram == 0) {
             ready = false
             return
         }
-        uViewProj = GLES30.glGetUniformLocation(program, "uViewProj")
-        uTime = GLES30.glGetUniformLocation(program, "uTime")
-        uDeform = GLES30.glGetUniformLocation(program, "uDeform")
-        uDebugMode = GLES30.glGetUniformLocation(program, "uDebugMode")
-        uNear = GLES30.glGetUniformLocation(program, "uNear")
-        uFar = GLES30.glGetUniformLocation(program, "uFar")
-        uBaseColor = GLES30.glGetUniformLocation(program, "uBaseColor")
-        uModel = GLES30.glGetUniformLocation(program, "uModel")
-
         surfaceGpu = res.uploadMesh(scene.surface.buildMesh())
         floorGpu = res.uploadMesh(scene.floor.buildMesh())
-        if (evidenceFboEnabled && width > 0 && height > 0) {
-            depthFbo = res.createFbo(width, height)
-        }
+        if (evidenceFboEnabled && width > 0 && height > 0) depthFbo = res.createFbo(width, height)
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
         GLES30.glDepthFunc(GLES30.GL_LESS)
-        GLES30.glClearColor(0.34f, 0.83f, 0.94f, 1f) // ~#57D4F0, near master water color
+        GLES30.glClearColor(0.34f, 0.83f, 0.94f, 1f)
         initializedAtMs = (System.nanoTime() - t0) / 1_000_000L
         ready = res.lastGlError() == GLES30.GL_NO_ERROR && res.lastError.isEmpty()
     }
 
     fun resize(width: Int, height: Int) {
-        // Offscreen depth FBO is recreated on size change to match the main surface exactly.
         depthFbo?.let {
             GLES30.glDeleteFramebuffers(1, intArrayOf(it.framebuffer), 0)
             GLES30.glDeleteTextures(1, intArrayOf(it.colorTex), 0)
@@ -97,76 +77,153 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         depthFbo = if (evidenceFboEnabled && width > 0 && height > 0) res.createFbo(width, height) else null
     }
 
-    /** Render one frame. timeSeconds comes from the single scene clock. */
     fun render(timeSeconds: Float, width: Int, height: Int) {
         if (!ready) return
+        passOrder.clear()
         val cpuStart = System.nanoTime()
 
         scene.updateScene(timeSeconds, width.toFloat() / height.coerceAtLeast(1))
+        passOrder.add("P01_SCENE_UPDATE")
+        passOrder.add("P02_UNIFORMS")
 
-        // P04: render into offscreen FBO with real depth attachment (evidence path), then present.
-        val target = depthFbo
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, target?.framebuffer ?: 0)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, depthFbo?.framebuffer ?: 0)
         GLES30.glViewport(0, 0, width, height)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
 
-        GLES30.glUseProgram(program)
-        GLES30.glUniformMatrix4fv(uViewProj, 1, false, scene.camera.viewProjectionArray(), 0)
-        GLES30.glUniform1f(uTime, timeSeconds)
-        GLES30.glUniform1i(uDebugMode, debugMode.code)
-        GLES30.glUniform1f(uNear, scene.camera.config.near)
-        GLES30.glUniform1f(uFar, scene.camera.config.far)
-
-        // Floor (no deformation)
-        floorGpu?.let { drawMesh(it, deform = 0, baseColor = FLOOR_COLOR) }
-        // Surface (Gerstner deformation, slightly transparent handled by draw order/depth)
-        surfaceGpu?.let { drawMesh(it, deform = 1, baseColor = SURFACE_COLOR) }
-
-        // Wireframe overlay uses the edge index buffer as GL_LINES.
-        if (debugMode == DebugMode.WIREFRAME) {
-            GLES30.glUseProgram(edgeProgram)
-            GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(edgeProgram, "uViewProj"), 1, false, scene.camera.viewProjectionArray(), 0)
-            GLES30.glUniform1f(GLES30.glGetUniformLocation(edgeProgram, "uTime"), timeSeconds)
-            GLES30.glUniform1i(GLES30.glGetUniformLocation(edgeProgram, "uDeform"), 1)
-            listOfNotNull(surfaceGpu, floorGpu).forEach { m ->
-                GLES30.glBindVertexArray(m.vao)
-                GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, m.edgeIbo)
-                GLES30.glDrawElements(GLES30.GL_LINES, m.edgeIndexCount, GLES30.GL_UNSIGNED_INT, 0)
-            }
-            GLES30.glBindVertexArray(0)
+        // P03: Floor — world-space caustics or neutral, depending on debug/optics state.
+        val floorProgram = when {
+            debugMode == DebugMode.CAUSTICS_ONLY -> causticsProgram
+            opticsEnabled && debugMode !in setOf(DebugMode.DEPTH, DebugMode.NORMAL, DebugMode.WIREFRAME) -> causticsProgram
+            else -> neutralProgram
         }
+        floorGpu?.let { drawFloor(it, floorProgram, timeSeconds, neutralBase = FLOOR_COLOR) }
+        passOrder.add("P03_FLOOR_WORLD_CAUSTICS")
 
-        // Blit offscreen evidence FBO to default framebuffer (depth-aware color pass-through).
-        if (target != null) {
+        // P03b: Surface — full optics or neutral/debug.
+        val useOptics = opticsEnabled && debugMode !in setOf(
+            DebugMode.DEPTH, DebugMode.NORMAL, DebugMode.WIREFRAME, DebugMode.CAUSTICS_ONLY
+        )
+        val surfaceProgram = if (useOptics) surfaceOpticsProgram else neutralProgram
+        surfaceGpu?.let {
+            drawSurface(it, surfaceProgram, timeSeconds, useOptics = useOptics, neutralBase = SURFACE_COLOR)
+        }
+        passOrder.add("P03B_SURFACE_OPTICS")
+
+        // P04: present. Redraw to default framebuffer so capture/statistics match the FBO contents.
+        if (depthFbo != null) {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
             GLES30.glViewport(0, 0, width, height)
             GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
-            GLES30.glDisable(GLES30.GL_DEPTH_TEST)
-            // Full-screen blit via a trivial textured quad would require another program; for
-            // Round01 geometry evidence the default framebuffer already holds identical draws,
-            // so we redraw to default directly (FBO exists for capture/statistics).
             GLES30.glEnable(GLES30.GL_DEPTH_TEST)
-            GLES30.glUseProgram(program)
-            GLES30.glUniformMatrix4fv(uViewProj, 1, false, scene.camera.viewProjectionArray(), 0)
-            GLES30.glUniform1f(uTime, timeSeconds)
-            GLES30.glUniform1i(uDebugMode, debugMode.code)
-            floorGpu?.let { drawMesh(it, deform = 0, baseColor = FLOOR_COLOR) }
-            surfaceGpu?.let { drawMesh(it, deform = 1, baseColor = SURFACE_COLOR) }
+            floorGpu?.let { drawFloor(it, floorProgram, timeSeconds, neutralBase = FLOOR_COLOR) }
+            surfaceGpu?.let { drawSurface(it, surfaceProgram, timeSeconds, useOptics = useOptics, neutralBase = SURFACE_COLOR) }
+            passOrder.add("P04_PRESENT")
         }
+
+        if (debugMode == DebugMode.WIREFRAME) drawWireframe(timeSeconds)
+        if (debugMode == DebugMode.OPTICS_ONLY) passOrder.add("PASS_PREVIEW_OPTICS_ONLY")
+        if (debugMode == DebugMode.CAUSTICS_ONLY) passOrder.add("PASS_PREVIEW_CAUSTICS_ONLY")
 
         lastCpuSubmitMs = (System.nanoTime() - cpuStart) / 1_000_000f
         if (!firstValidFrameDrawn && res.lastGlError() == GLES30.GL_NO_ERROR) firstValidFrameDrawn = true
     }
 
-    private fun drawMesh(m: WaterGpuResourceManager.MeshGpu, deform: Int, baseColor: FloatArray) {
-        GLES30.glUniform1i(uDeform, deform)
-        GLES30.glUniform3f(uBaseColor, baseColor[0], baseColor[1], baseColor[2])
-        // Model matrix identity; kept as uniform for future transforms.
-        GLES30.glUniformMatrix4fv(uModel, 1, false, IDENTITY, 0)
+    private fun commonUniforms(program: Int, timeSeconds: Float) {
+        GLES30.glUniformMatrix4fv(loc(program, "uViewProj"), 1, false, scene.camera.viewProjectionArray(), 0)
+        GLES30.glUniform1f(loc(program, "uTime"), timeSeconds)
+        GLES30.glUniform1i(loc(program, "uDeform"), 1) // vertex shader reads Gerstner from xz
+        GLES30.glUniform1i(loc(program, "uDebugMode"), effectiveDebugCode())
+        GLES30.glUniform1f(loc(program, "uNear"), scene.camera.config.near)
+        GLES30.glUniform1f(loc(program, "uFar"), scene.camera.config.far)
+    }
+
+    /** Neutral/debug fragment uniforms (Round01 program). */
+    private fun neutralUniforms(program: Int, timeSeconds: Float, base: FloatArray) {
+        commonUniforms(program, timeSeconds)
+        GLES30.glUniform1i(loc(program, "uDeform"), 1)
+        GLES30.glUniform3f(loc(program, "uBaseColor"), base[0], base[1], base[2])
+        GLES30.glUniformMatrix4fv(loc(program, "uModel"), 1, false, IDENTITY, 0)
+    }
+
+    private fun drawFloor(m: WaterGpuResourceManager.MeshGpu, program: Int, t: Float, neutralBase: FloatArray) {
+        GLES30.glUseProgram(program)
+        if (program == causticsProgram) {
+            bindCausticsUniforms(t)
+        } else {
+            neutralUniforms(program, t, neutralBase)
+        }
         GLES30.glBindVertexArray(m.vao)
         GLES30.glDrawElements(GLES30.GL_TRIANGLES, m.indexCount, GLES30.GL_UNSIGNED_INT, 0)
         GLES30.glBindVertexArray(0)
+    }
+
+    private fun drawSurface(m: WaterGpuResourceManager.MeshGpu, program: Int, t: Float, useOptics: Boolean, neutralBase: FloatArray) {
+        GLES30.glUseProgram(program)
+        if (useOptics) bindSurfaceOpticsUniforms(t) else neutralUniforms(program, t, neutralBase)
+        GLES30.glBindVertexArray(m.vao)
+        GLES30.glDrawElements(GLES30.GL_TRIANGLES, m.indexCount, GLES30.GL_UNSIGNED_INT, 0)
+        GLES30.glBindVertexArray(0)
+    }
+
+    private fun bindCausticsUniforms(t: Float) {
+        commonUniforms(causticsProgram, t)
+        GLES30.glUniform1f(loc(causticsProgram, "uCausticsStrength"), scene.causticsStrength)
+        GLES30.glUniform1f(loc(causticsProgram, "uCausticsFrequency"), scene.causticsFrequency)
+        GLES30.glUniform3f(
+            loc(causticsProgram, "uLightDir"),
+            scene.lightDirection.x, scene.lightDirection.y, scene.lightDirection.z,
+        )
+        GLES30.glUniform3f(
+            loc(causticsProgram, "uWaterTint"),
+            scene.waterTint[0], scene.waterTint[1], scene.waterTint[2],
+        )
+    }
+
+    private fun bindSurfaceOpticsUniforms(t: Float) {
+        commonUniforms(surfaceOpticsProgram, t)
+        val p = surfaceOpticsProgram
+        GLES30.glUniform3f(
+            loc(p, "uCameraPos"),
+            scene.camera.eyePosition.x, scene.camera.eyePosition.y, scene.camera.eyePosition.z,
+        )
+        GLES30.glUniform3f(loc(p, "uLightDir"), scene.lightDirection.x, scene.lightDirection.y, scene.lightDirection.z)
+        GLES30.glUniform3f(loc(p, "uLightColor"), scene.lightColor[0], scene.lightColor[1], scene.lightColor[2])
+        GLES30.glUniform1f(loc(p, "uLightIntensity"), scene.lightIntensity)
+        GLES30.glUniform1f(loc(p, "uDetailNormal"), scene.detailNormalStrength)
+        GLES30.glUniform1f(loc(p, "uFresnelStrength"), scene.fresnelStrength)
+        GLES30.glUniform1f(loc(p, "uRefractionStrength"), scene.refractionStrength)
+        GLES30.glUniform1f(loc(p, "uSpecularStrength"), scene.specularStrength)
+        GLES30.glUniform3fv(loc(p, "uSigmaA"), 3, scene.medium.sigmaA, 0)
+        GLES30.glUniform3fv(loc(p, "uSigmaS"), 3, scene.medium.sigmaS, 0)
+        GLES30.glUniform1f(loc(p, "uClarity"), scene.medium.clarity)
+        GLES30.glUniform3fv(loc(p, "uWaterTint"), 3, scene.waterTint, 0)
+    }
+
+    private fun effectiveDebugCode(): Int = when (debugMode) {
+        DebugMode.DEPTH -> 1
+        DebugMode.NORMAL -> 2
+        else -> 0
+    }
+
+    private fun drawWireframe(t: Float) {
+        GLES30.glUseProgram(wireProgram)
+        GLES30.glUniformMatrix4fv(loc(wireProgram, "uViewProj"), 1, false, scene.camera.viewProjectionArray(), 0)
+        GLES30.glUniform1f(loc(wireProgram, "uTime"), t)
+        GLES30.glUniform1i(loc(wireProgram, "uDeform"), 1)
+        listOfNotNull(surfaceGpu, floorGpu).forEach { m ->
+            GLES30.glBindVertexArray(m.vao)
+            GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, m.edgeIbo)
+            GLES30.glDrawElements(GLES30.GL_LINES, m.edgeIndexCount, GLES30.GL_UNSIGNED_INT, 0)
+        }
+        GLES30.glBindVertexArray(0)
+        passOrder.add("DEBUG_WIREFRAME_LINES")
+    }
+
+    /** Cached uniform location (avoid repeated glGetUniformLocation in hot path). */
+    private val locCache = HashMap<Pair<Int, String>, Int>()
+    private fun loc(program: Int, name: String): Int = locCache.getOrPut(program to name) {
+        GLES30.glGetUniformLocation(program, name)
     }
 
     fun meshStatistics(): Map<String, Any> = mapOf(
@@ -175,12 +232,15 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         "gpu_objects" to res.liveObjectCounts(),
         "shader_compile_log" to res.shaderCompileLog.ifEmpty { "OK" },
         "gl_error" to res.lastGlError(),
+        "optical_parameters" to scene.opticalConfig(),
+        "executed_passes" to passOrder.toList(),
     )
 
     fun release() {
         ready = false
         firstValidFrameDrawn = false
         res.releaseAll()
+        locCache.clear()
     }
 
     companion object {

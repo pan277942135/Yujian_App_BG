@@ -18,7 +18,7 @@ class WaterScene3D(
 ) {
     val clock = WaterSceneClock()
     val camera = WaterCamera3D(WaterCameraConfig(eye = Vec3(0f, -1f, 12f), target = Vec3(0f, -0.4f, 0f)))
-    val medium = WaterOpticalMedium.crystalCyan()
+    var medium = WaterOpticalMedium.crystalCyan()
 
     val surface = WaterSurfaceMesh(gridN = surfaceGridN, seed = seed)
     val floor = WaterFloorMesh(gridN = floorGridN, seed = (seed xor 0x5A5A5A5A5A5A5A5AL))
@@ -34,6 +34,34 @@ class WaterScene3D(
     var driftEnabled: Boolean = true
     var driftAmplitude: Float = 0.35f
     var driftFrequency: Float = 0.08f
+
+    /** Round02 shared optical parameters — consumed by surface optics, caustics, medium. */
+    var detailNormalStrength: Float = 0.55f
+    var fresnelStrength: Float = 1.0f
+    var refractionStrength: Float = 0.65f
+    var specularStrength: Float = 0.85f
+    var causticsStrength: Float = 0.80f
+    var causticsFrequency: Float = 0.85f
+    var waterTint: FloatArray = floatArrayOf(0.36f, 0.86f, 0.97f) // ~#5CDBF7 crystal cyan
+
+    /** Round03 shared volumetric parameters (defined here so R02 modules already share the source). */
+    var volumetricEnabled: Boolean = true
+    var volumetricStrength: Float = 0.7f
+    var volumetricSteps: Int = 8
+
+    fun opticalConfig(): Map<String, Any> = mapOf(
+        "detail_normal" to detailNormalStrength,
+        "fresnel_strength" to fresnelStrength,
+        "refraction_strength" to refractionStrength,
+        "specular_strength" to specularStrength,
+        "caustics_strength" to causticsStrength,
+        "caustics_frequency" to causticsFrequency,
+        "water_tint" to waterTint.toList(),
+        "water_ior" to com.yujian.ai.backgrounddemo.scene3d.optics.WaterOpticsMath.IOR_WATER,
+        "sigma_a" to medium.sigmaA.toList(),
+        "sigma_s" to medium.sigmaS.toList(),
+        "clarity" to medium.clarity,
+    )
 
     fun updateScene(timeSeconds: Float, aspect: Float) {
         camera.setAspect(aspect)

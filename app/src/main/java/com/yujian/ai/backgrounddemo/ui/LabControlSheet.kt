@@ -69,6 +69,8 @@ fun LabControlSheet(
     onTab03VersionChange: (Tab03Version) -> Unit = {},
     onV2DebugModeChange: (Water3DDebugMode) -> Unit = {},
     onV2DriftChange: (Boolean) -> Unit = {},
+    onV2SceneParamChange: ((com.yujian.ai.backgrounddemo.scene3d.WaterSceneParams) -> com.yujian.ai.backgrounddemo.scene3d.WaterSceneParams) -> Unit = {},
+    onV2ResetScene: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val params = state.activeParameters
@@ -234,6 +236,52 @@ fun LabControlSheet(
                                     modifier = Modifier.testTag("v2_drift_toggle"),
                                 )
                             }
+
+                            // Round02/03 optical sliders — each drives a real render uniform.
+                            val sp = state.v2SceneParams
+                            LabSliderRow("相机 FOV", sp.fovDegrees, 35f..85f,
+                                "${sp.fovDegrees.toInt()}°", "v2_fov_slider") { v ->
+                                onV2SceneParamChange { it.copy(fovDegrees = v) }
+                            }
+                            LabSliderRow("水面细节法线", sp.detailNormal, 0f..1f,
+                                String.format(Locale.US, "%.2f", sp.detailNormal), "v2_detail_normal_slider") { v ->
+                                onV2SceneParamChange { it.copy(detailNormal = v) }
+                            }
+                            LabSliderRow("Fresnel 强度", sp.fresnel, 0f..2f,
+                                String.format(Locale.US, "%.2f", sp.fresnel), "v2_fresnel_slider") { v ->
+                                onV2SceneParamChange { it.copy(fresnel = v) }
+                            }
+                            LabSliderRow("折射强度", sp.refraction, 0f..1f,
+                                String.format(Locale.US, "%.2f", sp.refraction), "v2_refraction_slider") { v ->
+                                onV2SceneParamChange { it.copy(refraction = v) }
+                            }
+                            LabSliderRow("高光", sp.specular, 0f..2f,
+                                String.format(Locale.US, "%.2f", sp.specular), "v2_specular_slider") { v ->
+                                onV2SceneParamChange { it.copy(specular = v) }
+                            }
+                            LabSliderRow("焦散强度", sp.causticsStrength, 0f..2f,
+                                String.format(Locale.US, "%.2f", sp.causticsStrength), "v2_caustics_slider") { v ->
+                                onV2SceneParamChange { it.copy(causticsStrength = v) }
+                            }
+                            LabSliderRow("水体清澈度", sp.clarity, 0.2f..3f,
+                                String.format(Locale.US, "%.2f", sp.clarity), "v2_clarity_slider") { v ->
+                                onV2SceneParamChange { it.copy(clarity = v) }
+                            }
+                            LabSliderRow("主光源强度", sp.lightIntensity, 0f..4f,
+                                String.format(Locale.US, "%.2f", sp.lightIntensity), "v2_light_slider") { v ->
+                                onV2SceneParamChange { it.copy(lightIntensity = v) }
+                            }
+                            LabSliderRow("体积光强度", sp.volumetricStrength, 0f..2f,
+                                String.format(Locale.US, "%.2f", sp.volumetricStrength), "v2_volumetric_slider") { v ->
+                                onV2SceneParamChange { it.copy(volumetricStrength = v) }
+                            }
+                            OutlinedButton(
+                                onClick = onV2ResetScene,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 40.dp)
+                                    .testTag("v2_reset_scene_button"),
+                            ) { Text("恢复高保真默认参数") }
                         }
                     }
 

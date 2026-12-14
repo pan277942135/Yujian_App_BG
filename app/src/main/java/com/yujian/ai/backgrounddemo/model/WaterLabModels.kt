@@ -51,6 +51,8 @@ enum class Water3DDebugMode(val code: Int, val label: String) {
     DEPTH(1, "线性深度"),
     NORMAL(2, "法线"),
     WIREFRAME(3, "线框"),
+    CAUSTICS_ONLY(4, "仅焦散"),
+    OPTICS_ONLY(5, "仅光学"),
 }
 
 enum class WaterRenderPath(val code: String) {
