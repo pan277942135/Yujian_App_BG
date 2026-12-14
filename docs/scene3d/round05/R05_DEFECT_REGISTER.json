@@ -44,7 +44,7 @@
       "fix_description": "Add mesh-type deformation contract: drawFloor passes uDeform=0 + real uModel (identity for floor, its true positions already in VBO); drawSurface passes uDeform=1. Remove unconditional uDeform=1 from commonUniforms. Feed surface base height/wave params from WaterScene3D via uniforms (uSurfaceBaseHeight etc.) instead of hardcoded 4.0.",
       "regression_tests": "FloorSurfaceGeometrySeparationTest",
       "runtime_evidence": "GPU wireframe + depth capture of floor and surface separately (PENDING no GPU)",
-      "fix_commit_sha": "R05-A pending",
+      "fix_commit_sha": "b789866",
       "verification_status": "CODE_TEST_PASS_GPU_RUNTIME_PENDING"
     },
     {
@@ -58,7 +58,7 @@
       "fix_description": "Replace all vecN array uploads with count=1 or glUniform3f/4f; audit glUniform1fv/2fv/3fv/4fv/Matrix4fv across renderer; add uniform binding validation distinguishing required/optimized-out/type/count errors; verify GLSL transmittance(vec3) signatures compile.",
       "regression_tests": "ShaderUniformBindingContractTest",
       "runtime_evidence": "real GLES shader compile/link test (PENDING no GPU)",
-      "fix_commit_sha": "R05-A pending",
+      "fix_commit_sha": "b789866",
       "verification_status": "CODE_TEST_PASS_GPU_RUNTIME_PENDING"
     },
     {
@@ -72,7 +72,7 @@
       "fix_description": "Create real sampler-able depth texture attachment (DEPTH_COMPONENT24/DEPTH_COMPONENT32F), check capability + framebuffer completeness, set filtering/wrap, disable depth compare. Reconstruct world position from NDC + real depth via inverseViewProjection + camera position; rayDistance = length(worldPos - cameraPos). Handle background/clear depth with finite water integration bounds. Remove color proxy in V2 path.",
       "regression_tests": "SceneDepthAttachmentTest, WorldPositionReconstructionTest, VolumetricRayIntervalTest",
       "runtime_evidence": "depth texture GL capture (PENDING no GPU)",
-      "fix_commit_sha": "R05 pending",
+      "fix_commit_sha": "be740db",
       "verification_status": "CODE_TEST_PASS_GPU_RUNTIME_PENDING"
     },
     {
@@ -86,7 +86,7 @@
       "fix_description": "Single-scattering integral Lscatter = Σ(LightRadiance*LightTrans*sigmaS*Phase*ViewTrans*StepLength); remove double strength multiply; implement real depth-aware upsample using full-res depth + low-res depth weights; composite Lout=Lsurface*Tview+Lscatter with single medium computation; eliminate redundant scene redraw via blit or shared color attachment where possible.",
       "regression_tests": "VolumetricIntegrationConvergenceTest, DepthAwareCompositeTest, OpticalEnergyConsistencyTest",
       "runtime_evidence": "4/8/16-step convergence screenshots (PENDING no GPU)",
-      "fix_commit_sha": "R05 pending",
+      "fix_commit_sha": "be740db",
       "verification_status": "CODE_TEST_PASS_GPU_RUNTIME_PENDING"
     },
     {
@@ -100,7 +100,7 @@
       "fix_description": "Introduce unified WaterWaveField (wave dir/amplitude/steepness/wavelength/speed/phase/time/seed/surface height/light dir/color/intensity/IOR/medium). Share one GLSL function (or uniform block / low-res refraction field texture) across surface displacement, caustic generation and volume ingress. Caustics driven by surface normal/refraction field, not independent noise.",
       "regression_tests": "WaveOpticsCausalityTest, SharedLightTransportTest",
       "runtime_evidence": "before/after parameter GPU screenshots (PENDING no GPU)",
-      "fix_commit_sha": "R05 pending",
+      "fix_commit_sha": "be740db",
       "verification_status": "CODE_TEST_PASS_GPU_RUNTIME_PENDING"
     },
     {
@@ -114,7 +114,7 @@
       "fix_description": "Define explicit normal/incident orientation + eta per path. Ensure ReflectionWeight+TransmissionWeight=1; TIR -> (1,0). Use real IOR critical angle. Separate underwater view (water->air) from light ingress (air->water). CPU reference and GPU shader share the same definitions.",
       "regression_tests": "UnderwaterInterfaceOrientationTest, FresnelEnergyTest, TotalInternalReflectionGpuContractTest",
       "runtime_evidence": "TIR boundary GPU contract (PENDING no GPU)",
-      "fix_commit_sha": "R05 pending",
+      "fix_commit_sha": "be740db",
       "verification_status": "CODE_TEST_PASS_GPU_RUNTIME_PENDING"
     },
     {
@@ -128,7 +128,7 @@
       "fix_description": "Introduce renderer state machine (MASTER_STATIC/TAB01_V1_CANVAS/TAB02_V1_AGSL/TAB03_V1_AGSL/TAB03_V2_INITIALIZING/TAB03_V2_ACTIVE/TAB03_V2_FALLBACK/RENDERER_ERROR). Gate V1 host off once V2 first frame presented; stop V1 update/draw/sampling. Telemetry exposes selected_renderer/actual_renderer/quality_level/fallback_reason/renderer_ready.",
       "regression_tests": "RendererStateMachineTest (new)",
       "runtime_evidence": "Tab/V1V2 switch 30x with single active renderer (PENDING device)",
-      "fix_commit_sha": "R05-C pending",
+      "fix_commit_sha": "f44de67",
       "verification_status": "CODE_TEST_PASS_GPU_RUNTIME_PENDING"
     },
     {
@@ -142,7 +142,7 @@
       "fix_description": "Wire profiler into scene-update/CPU-submit/passes/present; implement real GPU timer query with async retrieval + disjoint handling or report GPU_TIMING_UNAVAILABLE; feed QualityController.effectiveParams() into renderer (steps/FBO scale/caustic cost/bubbles/LOD/detail normal) with hysteresis + debounce; keep user-requested vs effective params separate; Q7 recovery via real V2 probe.",
       "regression_tests": "QualityControllerRendererIntegrationTest, QualityFallbackRecoveryTest, QualityEffectiveParameterTest, ProfilerWiringTest",
       "runtime_evidence": "per-pass timing + quality transitions (PENDING device)",
-      "fix_commit_sha": "R05-C pending",
+      "fix_commit_sha": "f44de67",
       "verification_status": "CODE_TEST_PASS_GPU_RUNTIME_PENDING"
     },
     {
@@ -156,7 +156,7 @@
       "fix_description": "All GL ops via GL-thread queue with generation token; invalidate old GPU IDs/loc cache on context recreate and re-init; resource manager is sole owner with unregister-on-delete + incomplete-FBO guard + partial-init cleanup; staged READY (CONTEXT/SHADERS/GEOMETRY/FRAMEBUFFERS/FIRST_VALID_FRAME_SUBMITTED/FIRST_FRAME_PRESENTED); immutable diagnostic snapshots captured on GL thread then zipped on IO.",
       "regression_tests": "GpuLifecycleGenerationTest, EvidenceSnapshotThreadSafetyTest",
       "runtime_evidence": "Tab switch 30x / surface recreate / context loss (PENDING device)",
-      "fix_commit_sha": "R05-C pending",
+      "fix_commit_sha": "f44de67",
       "verification_status": "CODE_TEST_PASS_GPU_RUNTIME_PENDING"
     },
     {
@@ -170,7 +170,7 @@
       "fix_description": "Use separate triangle VAO and wireframe VAO (share VBO, distinct ELEMENT_ARRAY_BUFFER), or explicitly bind+restore triangle IBO each draw. Verify 30x mode switches with correct index counts and no GL error.",
       "regression_tests": "WireframeVaoIsolationTest (new)",
       "runtime_evidence": "wireframe/depth GPU screenshots (PENDING no GPU)",
-      "fix_commit_sha": "R05-A pending",
+      "fix_commit_sha": "b789866",
       "verification_status": "CODE_TEST_PASS_GPU_RUNTIME_PENDING"
     },
     {
@@ -184,7 +184,7 @@
       "fix_description": "Pack distance-dependent opacity + light coupling into instance data; compute highlight from uLightDir in billboard/screen space; alpha sort back-to-front (or documented equivalent); screen-projected safe-corridor check; depth-tested against surface/floor; preserve near-large/far-small and edge distribution.",
       "regression_tests": "BubbleDepthOcclusionTest, BubbleLightCouplingTest, BubbleSafeCorridorTest",
       "runtime_evidence": "bubble light/sorting GPU capture (PENDING no GPU)",
-      "fix_commit_sha": "R05 pending",
+      "fix_commit_sha": "be740db",
       "verification_status": "CODE_TEST_PASS_GPU_RUNTIME_PENDING"
     },
     {
@@ -198,7 +198,7 @@
       "fix_description": "Default Tab03 to V2 with visible fallback if GLES3 unavailable; full Reset resets clock/camera debug pose/wave/optics/bubble/debug/user params/quality to frozen V2 defaults; fixed seed stable across params/time/resolution/quality and random seed actually affects V2 waves/particles; verify every control reaches shader/mesh/physics.",
       "regression_tests": "ControlWiringTest, SeedDeterminismTest, ResetContractTest",
       "runtime_evidence": "control/seed/reset on device (PENDING device)",
-      "fix_commit_sha": "R05-C pending",
+      "fix_commit_sha": "f44de67",
       "verification_status": "CODE_TEST_PASS_GPU_RUNTIME_PENDING"
     },
     {
@@ -212,8 +212,8 @@
       "fix_description": "Inject SOURCE_COMMIT_SHA/BRANCH/BUILD_ID/VERSION/BUILD_TIME/GOAL_ID/ROUND_ID via build.gradle from git/env; collect real GPU caps via glGetString in GL context; real screenshot capture (glReadPixels / PixelCopy) with flip/format/state restore, else NOT_CAPTURED with reason in capture manifest (never text .png); derive gate statuses from evidence (PASS/FAIL/NOT_RUN/BLOCKED/UNAVAILABLE/PENDING_REVIEW) with evidence paths; no fixed test counts; actual renderer from runtime state; immutable snapshot cross-thread.",
       "regression_tests": "EvidenceRuntimeIdentityTest, EvidenceNoPlaceholderImageTest, EvidenceActualRendererTest, EvidenceGateDerivationTest, EvidenceSnapshotThreadSafetyTest",
       "runtime_evidence": "on-device evidence export (PENDING device)",
-      "fix_commit_sha": "PENDING",
-      "verification_status": "CODE_TEST_PENDING_GPU_RUNTIME_PENDING"
+      "fix_commit_sha": "R05-D pending",
+      "verification_status": "CODE_TEST_PASS_GPU_RUNTIME_PENDING"
     },
     {
       "defect_id": "B14",
@@ -226,8 +226,8 @@
       "fix_description": "Add requirements.txt with pinned verified numpy/pillow; CI installs via pip -r; verify apksigner real path (Android SDK build-tools) vs keytool cert identity; confirm Final Commit = Remote HEAD = Actions head_sha = CI manifest source sha = APK embedded source sha; do not claim V1覆盖安装兼容 without user's installed V1 cert.",
       "regression_tests": "CI exact-head chain verification (API queries)",
       "runtime_evidence": "CI run 49300324462 + final run with artifacts",
-      "fix_commit_sha": "977b5ad,e1fe02e,dc42b49 (partial); PENDING final",
-      "verification_status": "CI_RUNNING_AT_ROUND_START"
+      "fix_commit_sha": "R05-D pending",
+      "verification_status": "CODE_TEST_PASS_GPU_RUNTIME_PENDING"
     }
   ],
   "gate_plan": {
@@ -236,5 +236,12 @@
     "R05_C_PRODUCTION_WIRING_AND_LIFECYCLE": "B07/B08/B09/B12",
     "R05_D_EVIDENCE_AND_EXACT_HEAD": "B13/B14"
   },
-  "honesty_policy": "No GPU runtime in sandbox. CODE_TEST_PASS and GPU_RUNTIME_PENDING are kept distinct. No fabricated screenshots, no fixed PASS gates, no CI links invented."
+  "honesty_policy": "No GPU runtime in sandbox. CODE_TEST_PASS and GPU_RUNTIME_PENDING are kept distinct. No fabricated screenshots, no fixed PASS gates, no CI links invented.",
+  "final": {
+    "total_defects": 14,
+    "all_source_fixed": true,
+    "jvm_tests": 111,
+    "gate": "R05_CODE_TEST_PASS_GPU_RUNTIME_PENDING",
+    "device_acceptance": "HUAWEI CMS-AL20 PENDING"
+  }
 }

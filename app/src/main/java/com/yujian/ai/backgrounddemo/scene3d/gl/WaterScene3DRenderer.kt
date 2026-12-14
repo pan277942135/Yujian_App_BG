@@ -81,6 +81,8 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
     private val passOrder = mutableListOf<String>()
     private val locCache = HashMap<Pair<Int, String>, Int>()
     private var uniformBindingErrors = mutableListOf<String>()
+    /** B13: GPU capabilities captured once per context on the GL thread; immutable for evidence. */
+    private var cachedGpuCapabilities: Map<String, Any> = mapOf("gpu_vendor" to "NOT_CAPTURED_NO_GL_CONTEXT")
 
     /** Must be called on the GL thread with a current EGL context. Re-init after context loss. */
     fun init(width: Int, height: Int) {
@@ -124,6 +126,7 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
         GLES30.glDepthFunc(GLES30.GL_LESS)
         GLES30.glClearColor(0.34f, 0.83f, 0.94f, 1f)
+        cachedGpuCapabilities = res.gpuCapabilities() // B13: real glGetString on the GL thread
         profiler.detectGpuTiming()
         initializedAtMs = (System.nanoTime() - t0) / 1_000_000L
         if (res.lastGlError() != GLES30.GL_NO_ERROR || res.lastError.isNotEmpty()) {
@@ -470,6 +473,8 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         val opticalParameters: Map<String, Any>,
         val qualityLevel: String,
         val profiler: Map<String, Any>,
+        val gpuCapabilities: Map<String, Any>,
+        val actualRendererPath: String,
     )
 
     fun diagnosticSnapshot(): DiagnosticSnapshot = DiagnosticSnapshot(
@@ -483,6 +488,8 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         opticalParameters = scene.opticalConfig(),
         qualityLevel = quality.current.label,
         profiler = profiler.snapshot(),
+        gpuCapabilities = cachedGpuCapabilities,
+        actualRendererPath = "TAB03_V2_GLES3",
     )
 
     fun meshStatistics(): Map<String, Any> = mapOf(

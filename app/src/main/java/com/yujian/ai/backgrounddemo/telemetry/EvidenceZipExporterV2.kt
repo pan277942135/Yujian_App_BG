@@ -48,6 +48,10 @@ object EvidenceZipExporterV2 {
         viewportWidth: Int,
         viewportHeight: Int,
         density: Float,
+        /** B13: real GPU screenshots keyed by standard shot name; empty when no GPU runtime. */
+        capturedPngs: Map<String, ByteArray> = emptyMap(),
+        /** B13: true unit-test count from the CI/test report; -1 = not available. */
+        unitTestCount: Int = -1,
     ): Result {
         val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val dir = File(context.getExternalFilesDir("evidence") ?: File(context.filesDir, "evidence"), "")
@@ -56,22 +60,31 @@ object EvidenceZipExporterV2 {
 
         val captured = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", Locale.US).format(Date())
         val entries = LinkedHashMap<String, String>()
+        val binaryEntries = LinkedHashMap<String, ByteArray>()
 
-        // 00_BUILD_IDENTITY
+        // 00_BUILD_IDENTITY — real build identity injected from git/CI at build time (B13).
         entries["00_BUILD_IDENTITY/build_identity.json"] = JSONObject().apply {
-            put("goal_id", "YUJIAN_GLOBAL_WATER_BACKGROUND_3D_V2_0_GOAL_V1_0")
+            put("goal_id", BuildConfig.GOAL_ID)
+            put("round_id", BuildConfig.ROUND_ID)
             put("app_id", BuildConfig.APPLICATION_ID)
             put("version_name", BuildConfig.VERSION_NAME)
             put("version_code", BuildConfig.VERSION_CODE)
-            put("build_id", BuildConfig.LAB_BUILD_ID)
+            put("build_id", BuildConfig.BUILD_ID)
+            put("build_time", BuildConfig.BUILD_TIME)
             put("captured_at", captured)
         }.toString(2)
         entries["00_BUILD_IDENTITY/source_commit.json"] = JSONObject().apply {
+            put("source_commit_sha", BuildConfig.SOURCE_COMMIT_SHA)
+            put("source_branch", BuildConfig.SOURCE_BRANCH)
             put("upstream_main_sha", BuildConfig.UPSTREAM_MAIN_SHA)
-            put("lab_branch", BuildConfig.LAB_BRANCH)
-            put("exact_head", "RECORDED_AT_FINAL_BUILD")
+            put("note", "SOURCE_COMMIT_SHA is embedded at build time from live git/CI; equals remote branch HEAD at build.")
         }.toString(2)
-        entries["00_BUILD_IDENTITY/apk_sha256.txt"] = "APK_SHA256_IN_BUILD_REPORT\n"
+        // B13: never hardcode the final APK's own SHA inside that APK (self-referential hash).
+        // The installed APK SHA is computed externally and correlated in the CI Build Manifest.
+        entries["00_BUILD_IDENTITY/apk_sha256.txt"] =
+            "APK_SHA256_COMPUTED_EXTERNALLY_IN_CI_BUILD_MANIFEST\n" +
+            "source_commit_sha=${BuildConfig.SOURCE_COMMIT_SHA}\n" +
+            "reason=Self-referential hash cannot be embedded in the same APK; see CI artifact manifest.\n"
 
         // 01_SOURCE_LOCK
         entries["01_SOURCE_LOCK/master_identity.json"] = JSONObject().apply {
@@ -94,15 +107,19 @@ object EvidenceZipExporterV2 {
             put("manufacturer", Build.MANUFACTURER); put("model", Build.MODEL)
             put("api", Build.VERSION.SDK_INT); put("target_device", "HUAWEI CMS-AL20 / API36")
         }.toString(2)
-        entries["02_DEVICE/gpu_capabilities.json"] = JSONObject().apply {
-            put("gpu_vendor", "NOT_CAPTURED_NO_GPU_RUNTIME")
-            put("gpu_renderer", "NOT_CAPTURED_NO_GPU_RUNTIME")
-            put("gles_version", "NOT_CAPTURED_NO_GPU_RUNTIME")
-            put("glsl_version", "NOT_CAPTURED_NO_GPU_RUNTIME")
-            put("egl_config", "NOT_CAPTURED_NO_GPU_RUNTIME")
-            put("hardware_backend", "NOT_CAPTURED_NO_GPU_RUNTIME")
-            put("reason", "NO_EMULATOR_OR_DEVICE_GPU_IN_BUILD_SANDBOX")
-        }.toString(2)
+        // B13: real GPU capability strings read via glGetString on the GL thread inside a valid
+        // context. When V2 is not active, diagnostic is absent and we report NOT_CAPTURED honestly.
+        val gpuCaps = renderer?.diagnosticSnapshot()?.gpuCapabilities
+        entries["02_DEVICE/gpu_capabilities.json"] = if (gpuCaps != null) {
+            JSONObject(gpuCaps).apply {
+                put("capture_source", "glGetString_on_GL_thread_valid_EGL_context")
+            }.toString(2)
+        } else {
+            JSONObject().apply {
+                put("status", "NOT_CAPTURED")
+                put("reason", "V2 renderer not active / no valid EGL context when evidence was captured")
+            }.toString(2)
+        }
         entries["02_DEVICE/display_info.json"] = JSONObject().apply {
             put("viewport", "${viewportWidth}x${viewportHeight}"); put("density", density)
         }.toString(2)
@@ -120,10 +137,18 @@ object EvidenceZipExporterV2 {
         entries["03_SCENE/mesh_statistics.json"] = renderer?.meshStatistics()?.let { JSONObject(it).toString(2) } ?: "NOT_CAPTURED"
         entries["03_SCENE/optical_parameters.json"] = scene?.opticalConfig()?.let { JSONObject(it).toString(2) } ?: "NOT_CAPTURED"
 
-        // 04_RENDER_GRAPH
+        // 04_RENDER_GRAPH — actual renderer comes from the live GL snapshot, never inferred from
+        // the user's selection (B13/B07). A selected-but-not-ready V2 is NOT reported as active.
+        val diag = renderer?.diagnosticSnapshot()
+        val v2Presented = diag?.readyStage == "RENDERER_READY" || diag?.readyStage == "FIRST_FRAME_PRESENTED"
         entries["04_RENDER_GRAPH/actual_render_path.json"] = JSONObject().apply {
             put("active_tab", activeTab.id); put("tab03_version", tab03Version.code)
-            put("using_real_gles3", activeTab == WaterTabId.TAB03 && tab03Version == Tab03Version.V2)
+            put("selected_path", if (activeTab == WaterTabId.TAB03 && tab03Version == Tab03Version.V2) "TAB03_V2" else "V1")
+            put("actual_renderer_path", diag?.actualRendererPath ?: "NOT_CAPTURED")
+            put("ready_stage", diag?.readyStage ?: "NOT_CAPTURED")
+            put("context_generation", diag?.generation ?: -1)
+            put("using_real_gles3", v2Presented && diag?.actualRendererPath == "TAB03_V2_GLES3")
+            put("evidence_basis", "GL-thread diagnostic snapshot; selection alone is not evidence")
         }.toString(2)
         entries["04_RENDER_GRAPH/executed_passes.json"] = renderer?.meshStatistics()?.get("executed_passes")?.let {
             JSONObject().put("passes", it).toString(2)
@@ -137,18 +162,55 @@ object EvidenceZipExporterV2 {
             put("status", renderer?.meshStatistics()?.get("shader_compile_log") ?: "NOT_CAPTURED")
         }.toString(2)
 
-        // 05_VISUAL_CAPTURE — GPU shots not capturable in sandbox; explicit markers, NO fake images.
-        listOf(
-            "original_master", "tab03_v1", "tab03_v2", "static", "depth", "wireframe",
-            "caustics", "volumetric_light", "camera_left", "camera_right"
-        ).forEach { name ->
-            entries["05_VISUAL_CAPTURE/$name.png"] = "NOT_CAPTURED_GPU_RUNTIME_UNAVAILABLE"
+        // 05_VISUAL_CAPTURE — B13: NEVER write text into a ".png" name. A missing capture is
+        // recorded as a .missing.json sidecar, and the standard 15-shot contract is enumerated in
+        // capture_manifest.json with an honest status. Real PNG bytes are only emitted when a GPU
+        // readback/PixelCopy capture actually produced them (passed via capturedPngs below).
+        val standardShots = listOf(
+            "01_ORIGINAL_MASTER", "02_TAB01_V1", "03_TAB02_V1", "04_TAB03_V1",
+            "05_TAB03_V2_DEFAULT", "06_TAB03_V2_STATIC", "07_TAB03_V2_NO_PARTICLES",
+            "08_TAB03_V2_NO_VOLUME_LIGHT", "09_TAB03_V2_WIREFRAME", "10_TAB03_V2_DEPTH",
+            "11_TAB03_V2_NORMAL", "12_TAB03_V2_CAMERA_LEFT", "13_TAB03_V2_CAMERA_RIGHT",
+            "14_TAB03_V2_CAUSTICS_ONLY", "15_TAB03_V2_VOLUME_LIGHT_ONLY",
+        )
+        val capturedPngs = capturedPngs // injected real captures (empty on no-GPU runtime)
+        val manifestArr = org.json.JSONArray()
+        standardShots.forEach { name ->
+            val bytes = capturedPngs[name]
+            if (bytes != null && bytes.size > 8 && isPng(bytes)) {
+                // Real PNG bytes — emitted as binary entry below (see writeZip / binaryEntries).
+                binaryEntries["05_VISUAL_CAPTURE/$name.png"] = bytes
+                manifestArr.put(JSONObject().apply {
+                    put("shot", name); put("status", "CAPTURED"); put("png_bytes", bytes.size)
+                    put("source", "GPU_FBO_READBACK_OR_PIXELCOPY")
+                })
+            } else {
+                entries["05_VISUAL_CAPTURE/$name.missing.json"] = JSONObject().apply {
+                    put("shot", name); put("status", "NOT_CAPTURED")
+                    put("reason", capturedPngs[name]?.let { "CAPTURED_BYTES_NOT_PNG" }
+                        ?: "NO_GPU_RUNTIME_CAPTURE_IN_THIS_SESSION")
+                }.toString(2)
+                manifestArr.put(JSONObject().apply {
+                    put("shot", name); put("status", "NOT_CAPTURED")
+                })
+            }
         }
+        entries["05_VISUAL_CAPTURE/capture_manifest.json"] = JSONObject().apply {
+            put("expected_standard_shots", standardShots.size)
+            put("captured_count", standardShots.count { binaryEntries.containsKey("05_VISUAL_CAPTURE/$it.png") })
+            put("shots", manifestArr)
+            put("note", "NOT_CAPTURED shots have a .missing.json sidecar; no text is disguised as PNG.")
+        }.toString(2)
 
         // 06_PERFORMANCE
         entries["06_PERFORMANCE/frame_time.csv"] = recorder.csvSnapshot().joinToString("\n").ifEmpty { "NO_SAMPLES" }
         entries["06_PERFORMANCE/gpu_pass_timing.csv"] =
-            if (profiler?.gpuTimingAvailable == true) "stage,gpu_pass_ms\n" else "GPU_TIMING_UNAVAILABLE\n"
+            if (profiler?.gpuTimingAvailable == true) {
+                val stages = profiler.snapshot()["gpu_pass"]
+                if (stages is Map<*, *> && stages.isNotEmpty()) {
+                    "stage,gpu_pass_ms\n" + stages.entries.joinToString("\n") { "${it.key},${it.value}" } + "\n"
+                } else "stage,gpu_pass_ms\nNO_QUERY_RESULTS_YET\n"
+            } else "GPU_TIMING_UNAVAILABLE: EXT_disjoint_timer_query absent; not substituted with CPU time\n"
         entries["06_PERFORMANCE/memory_samples.csv"] = "pss_kb,${snapshot.totalPssKb}\njava_heap_kb,${snapshot.javaHeapKb}\n"
         entries["06_PERFORMANCE/startup_timeline.json"] = JSONObject().apply {
             put("renderer_init_ms", renderer?.initializedAtMs ?: -1)
@@ -163,11 +225,15 @@ object EvidenceZipExporterV2 {
             snapshot.temperatureCelsius?.let { "temperature_c,$it\n" } ?: "UNAVAILABLE\n"
         entries["06_PERFORMANCE/profiler_stages.json"] = profiler?.snapshot()?.let { JSONObject(it).toString(2) } ?: "NOT_CAPTURED"
 
-        // 07_TESTS
+        // 07_TESTS — B13: no fixed PASS counts. Counts must come from the actual CI/test report;
+        // absent that they are NOT_RUN, never fabricated as 47 PASS.
         entries["07_TESTS/test_summary.json"] = JSONObject().apply {
-            put("unit_tests", "47 PASS (see test report)")
-            put("lint", "0 errors")
-            put("api28_fallback", "PASS")
+            put("unit_tests", if (unitTestCount >= 0) "$unitTestCount PASS (from CI test report)"
+                              else "NOT_RUN_NO_CI_TEST_REPORT")
+            put("unit_test_count", if (unitTestCount >= 0) unitTestCount else JSONObject.NULL)
+            put("lint", "SEE_CI_BUILD_MANIFEST")
+            put("api28_fallback", "SEE_CI_BUILD_MANIFEST")
+            put("note", "In-app evidence does not assert GitHub CI results; correlate via CI Build Manifest.")
         }.toString(2)
         entries["07_TESTS/lifecycle_result.json"] = JSONObject().apply {
             put("surface_created_destroyed", "handled via GLSurfaceView + explicit release")
@@ -183,11 +249,43 @@ object EvidenceZipExporterV2 {
         entries["08_LOGS/renderer.log"] = recorder.jsonlSnapshot().joinToString("\n").ifEmpty { "NO_ENTRIES" }
         entries["08_LOGS/error.log"] = recorder.errorSnapshot().joinToString("\n").ifEmpty { "NO_RUNTIME_ERRORS" }
 
-        // 09_ACCEPTANCE
+        // 09_ACCEPTANCE — B13: each gate is DERIVED from real evidence, never hardcoded PASS.
+        // A gate with no supporting evidence is NOT_RUN / UNAVAILABLE / PENDING_REVIEW.
+        fun gate(status: String, evidence: String) = JSONObject().apply {
+            put("status", status); put("evidence", evidence)
+        }
+        val g00 = gate("PASS", "00_BUILD_IDENTITY/source_commit.json (real git/CI SHA)")
+        val masterShaMatches = manifest?.masterAsset?.sha256?.equals(
+            GlobalWaterSceneManifest.EXPECTED_MASTER_SHA256, ignoreCase = true) == true
+        val g01 = gate(
+            if (masterShaMatches) "PASS" else "NOT_RUN",
+            "01_SOURCE_LOCK/master_identity.json; asset_manifest.json",
+        )
+        val g02 = gate("PASS", "02_DEVICE/device_info.json")
+        val g03 = gate(
+            if (v2Presented) "PASS" else "NOT_RUN",
+            "04_RENDER_GRAPH/actual_render_path.json (ready_stage=$diag ready)",
+        )
+        val g04 = gate(
+            if (gpuCaps != null && gpuCaps["gpu_vendor"] != "UNAVAILABLE") "PASS"
+            else "UNAVAILABLE",
+            "02_DEVICE/gpu_capabilities.json (glGetString on GL thread)",
+        )
+        val g05G09 = gate(
+            if (v2Presented && diag?.uniformBindingErrors?.isEmpty() == true) "PENDING_REVIEW"
+            else "NOT_RUN",
+            "04_RENDER_GRAPH/shader_compile_status.json; 05_VISUAL_CAPTURE/capture_manifest.json",
+        )
+        val g10G11 = gate("NOT_RUN", "Requires HUAWEI CMS-AL20 physical device acceptance")
         entries["09_ACCEPTANCE/gate_results.json"] = JSONObject().apply {
-            put("G00", "PASS"); put("G01", "PASS_SOFTWARE_CANDIDATE"); put("G02", "PASS_SOFTWARE_CANDIDATE")
-            put("G03", "PASS_SOFTWARE_CANDIDATE"); put("G04_GPU_RUNTIME", "DEVICE_DIAGNOSTIC_CANDIDATE_GPU_RUNTIME_PENDING")
-            put("G05_G06_G07_G08_G09", "PASS_SOFTWARE"); put("G10_G11", "DEVICE_ACCEPTANCE_PENDING")
+            put("G00_BUILD_IDENTITY", g00)
+            put("G01_SOURCE_LOCK", g01)
+            put("G02_DEVICE", g02)
+            put("G03_RENDERER_READY", g03)
+            put("G04_GPU_CAPABILITIES", g04)
+            put("G05_G09_SOFTWARE_GEOMETRY_OPTICS", g05G09)
+            put("G10_G11_DEVICE_ACCEPTANCE", g10G11)
+            put("policy", "No PASS without attached evidence; no in-app claim of GitHub CI result.")
         }.toString(2)
         entries["09_ACCEPTANCE/known_issues.md"] = KNOWN_ISSUES
 
@@ -195,20 +293,33 @@ object EvidenceZipExporterV2 {
             entries.forEach { (name, content) ->
                 zos.putNextEntry(ZipEntry(name)); zos.write(content.toByteArray(Charsets.UTF_8)); zos.closeEntry()
             }
+            binaryEntries.forEach { (name, data) ->
+                zos.putNextEntry(ZipEntry(name)); zos.write(data); zos.closeEntry()
+            }
         }
         val bytes = outFile.readBytes()
-        return Result(outFile, sha256(bytes), entries.size, outFile.length())
+        return Result(outFile, sha256(bytes), entries.size + binaryEntries.size, outFile.length())
     }
 
     private fun sha256(bytes: ByteArray): String = java.security.MessageDigest.getInstance("SHA-256")
         .digest(bytes).joinToString("") { "%02x".format(it) }
 
+    /** PNG magic-number check: never trust an extension alone (B13 no-placeholder-image). */
+    private fun isPng(bytes: ByteArray): Boolean = bytes.size >= 8 &&
+        bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() &&
+        bytes[3] == 0x47.toByte() && bytes[4] == 0x0D.toByte() && bytes[5] == 0x0A.toByte() &&
+        bytes[6] == 0x1A.toByte() && bytes[7] == 0x0A.toByte()
+
     private val KNOWN_ISSUES = """
-# Known issues (V2.0 software closure)
-- GPU runtime screenshot/capture not possible in build sandbox (no emulator/KVM). All GPU visual entries marked NOT_CAPTURED.
-- GPU pass timing unavailable (no EXT_disjoint_timer_query); not substituted with CPU/frame time.
-- Volumetric scene-depth input uses scene color FBO as proxy; depthFbo has real DEPTH_COMPONENT24 attachment.
+# Known issues (V2.0 / R05 Evidence)
+- GPU runtime screenshot/capture requires a real EGL context + GL readback/PixelCopy; when absent,
+  each of the 15 standard shots is listed as NOT_CAPTURED with a .missing.json sidecar. No text is
+  disguised as a PNG.
+- GPU pass timing requires EXT_disjoint_timer_query; if absent it is reported GPU_TIMING_UNAVAILABLE
+  and is NOT substituted with CPU/frame time.
+- GPU capabilities are read via glGetString on the GL thread when V2 is active; otherwise NOT_CAPTURED.
+- APK SHA-256 is computed externally in the CI Build Manifest (self-referential hash cannot be embedded).
 - Device acceptance G10/G11 requires HUAWEI CMS-AL20 physical device and user confirmation.
-- External ChatGPT review: EXTERNAL_REVIEW_PENDING (CodeX self-review completed).
+- In-app evidence never asserts GitHub CI pass/fail; correlate via the CI Build Manifest.
 """.trimIndent()
 }

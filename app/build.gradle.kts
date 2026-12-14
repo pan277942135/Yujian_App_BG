@@ -19,9 +19,35 @@ android {
     versionCode = 2
     versionName = "2.0.0"
 
-    buildConfigField("String", "UPSTREAM_MAIN_SHA", "\"88ee37aa44b57b8346393bc77a21617392e7514a\"")
-    buildConfigField("String", "LAB_BRANCH", "\"codex/global-water-background-demo-v1\"")
-    buildConfigField("String", "LAB_BUILD_ID", "\"V1_0_DEMO\"")
+    // B13: real build identity — injected from git/CI env, never hardcoded V1 placeholders.
+    // CI may override via -PsourceCommitSha / -PbuildId / env; absent that, derive from live git.
+    fun gitValue(vararg args: String): String = try {
+      providers.exec { commandLine("git", *args) }.standardOutput.asText.get().trim()
+    } catch (t: Exception) { "UNAVAILABLE" }
+    val sourceSha = (findProperty("sourceCommitSha") as String?)
+      ?: System.getenv("SOURCE_COMMIT_SHA")
+      ?: gitValue("rev-parse", "HEAD")
+    val sourceBranch = (findProperty("sourceBranch") as String?)
+      ?: System.getenv("SOURCE_BRANCH")
+      ?: gitValue("rev-parse", "--abbrev-ref", "HEAD")
+    val upstreamMain = (findProperty("upstreamMainSha") as String?)
+      ?: System.getenv("UPSTREAM_MAIN_SHA")
+      ?: gitValue("rev-parse", "aebf881f4f43d03093f3f3d250617bd17576fb2c")
+    val buildId = (findProperty("buildId") as String?)
+      ?: System.getenv("BUILD_ID")
+      ?: "LOCAL_BUILD"
+    val buildTime = System.getenv("BUILD_TIME") ?: "epoch_ms_${System.currentTimeMillis()}"
+
+    buildConfigField("String", "SOURCE_COMMIT_SHA", "\"${sourceSha}\"")
+    buildConfigField("String", "SOURCE_BRANCH", "\"${sourceBranch}\"")
+    buildConfigField("String", "BUILD_ID", "\"${buildId}\"")
+    buildConfigField("String", "BUILD_TIME", "\"${buildTime}\"")
+    buildConfigField("String", "GOAL_ID", "\"YUJIAN_GLOBAL_WATER_BACKGROUND_3D_V2_0_GOAL_V1_0\"")
+    buildConfigField("String", "ROUND_ID", "\"WATER_WORLD_BACKGROUND_3D_V2_ROUND05_AUDIT_CLOSURE\"")
+    // Legacy fields kept for the frozen V1 exporter/tests; now backed by real git values.
+    buildConfigField("String", "UPSTREAM_MAIN_SHA", "\"${upstreamMain}\"")
+    buildConfigField("String", "LAB_BRANCH", "\"${sourceBranch}\"")
+    buildConfigField("String", "LAB_BUILD_ID", "\"${buildId}\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

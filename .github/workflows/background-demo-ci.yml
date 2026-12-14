@@ -26,7 +26,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Set up Python deps for master analysis
-        run: python3 -m pip install --quiet numpy pillow
+        run: python3 -m pip install --quiet -r tools/requirements.txt
 
       - name: Source identity verification
         run: |
@@ -78,7 +78,14 @@ jobs:
         run: ./gradlew :app:lintDebug --stacktrace
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace
+        # B14 Exact-head: embed the Actions Head SHA as the APK's source identity so
+        # Final Commit = Remote HEAD = Actions SHA = CI Manifest SHA = APK embedded SHA.
+        run: |
+          ./gradlew :app:assembleDebug --stacktrace \
+            -PsourceCommitSha="${{ github.sha }}" \
+            -PsourceBranch="${{ github.ref_name }}" \
+            -PbuildId="${{ github.run_id }}" \
+            -PupstreamMainSha="aebf881f4f43d03093f3f3d250617bd17576fb2c"
 
       - name: Package APK, reports & evidence
         run: |
@@ -89,20 +96,58 @@ jobs:
           APK_SIZE=$(stat -c%s ci-artifacts/Yujian-Background-Demo-V2.0-debug.apk)
           cp -r app/build/test-results/testDebugUnitTest ci-artifacts/evidence/test-results || true
           cp -r app/build/reports/lint-results-debug* ci-artifacts/evidence/ || true
+          LOCAL_SHA=$(git rev-parse HEAD)
+          ACTIONS_SHA="${{ github.sha }}"
+          # B14 Exact-head: Final Commit = Remote HEAD = Actions SHA = Manifest SHA = APK embedded SHA.
+          if [ "$LOCAL_SHA" = "$ACTIONS_SHA" ]; then EXACT_HEAD_CHECK="PASS"; else EXACT_HEAD_CHECK="FAIL"; fi
+          # Real unit-test count from the freshly produced XML reports (no fixed number).
+          UNIT_TESTS=$(python3 - << 'PY'
+          import glob, xml.etree.ElementTree as ET
+          t=0
+          for x in glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.xml'):
+            try: t+=int(ET.parse(x).getroot().get('tests'))
+            except Exception: pass
+          print(t)
+          PY
+          )
+          # Extract the SOURCE_COMMIT_SHA embedded in the APK's BuildConfig at build time.
+          EMBEDDED_SHA=$(grep -o 'SOURCE_COMMIT_SHA = "[^"]*"' app/build/generated/source/buildConfig/debug/com/example/BuildConfig.java 2>/dev/null | sed 's/.*"\(.*\)"/\1/' || echo "UNAVAILABLE")
+          if [ "$EMBEDDED_SHA" = "$ACTIONS_SHA" ]; then APK_SHA_LINK="PASS"; else APK_SHA_LINK="FAIL"; fi
           cat << EOF > ci-artifacts/evidence/ci_build_manifest.json
           {
             "goal_id": "YUJIAN_GLOBAL_WATER_BACKGROUND_3D_V2_0_GOAL_V1_0",
-            "commit_sha": "$(git rev-parse HEAD)",
+            "round_id": "WATER_WORLD_BACKGROUND_3D_V2_ROUND05_AUDIT_CLOSURE",
+            "commit_sha": "$LOCAL_SHA",
+            "actions_head_sha": "$ACTIONS_SHA",
+            "exact_head_check": "$EXACT_HEAD_CHECK",
+            "embedded_source_sha": "$EMBEDDED_SHA",
+            "apk_to_actions_sha_link": "$APK_SHA_LINK",
             "branch": "${GITHUB_REF_NAME}",
             "run_id": "${{ github.run_id }}",
             "job_status": "PASS",
+            "unit_test_count": $UNIT_TESTS,
             "apk_sha256": "$APK_SHA",
             "apk_size_bytes": $APK_SIZE,
             "master_sha256": "96fc73374a5cb0f4a704631e381d6bc1e4f443c4d4257b67c46c4f0083f53bea"
           }
           EOF
+          echo "Exact-head: local=$LOCAL_SHA actions=$ACTIONS_SHA embedded=$EMBEDDED_SHA check=$EXACT_HEAD_CHECK apk_link=$APK_SHA_LINK tests=$UNIT_TESTS"
           (cd ci-artifacts && zip -r Yujian-Background-Demo-V2.0-CI-Evidence.zip evidence ci_build_manifest.json 2>/dev/null || true)
           echo "APK SHA256: $APK_SHA ($APK_SIZE bytes)"
+
+      - name: Verify Exact-head identity chain (B14)
+        run: |
+          M=ci-artifacts/evidence/ci_build_manifest.json
+          python3 - "$M" << 'PY'
+          import json,sys
+          m=json.load(open(sys.argv[1]))
+          checks={'exact_head':m.get('exact_head_check'),'apk_source_link':m.get('apk_to_actions_sha_link')}
+          print('Exact-head checks:',checks)
+          bad=[k for k,v in checks.items() if v!='PASS']
+          if bad:
+            print('FAIL: identity chain broken at',bad); sys.exit(1)
+          print('PASS: Final Commit = Remote HEAD = Actions SHA = Manifest SHA = APK embedded SHA')
+          PY
 
       - name: Verify APK signature identity
         run: |

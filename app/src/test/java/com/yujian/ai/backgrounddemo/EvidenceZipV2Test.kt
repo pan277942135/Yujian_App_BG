@@ -54,9 +54,16 @@ class EvidenceZipV2Test {
             val gpu = zip.getEntry("02_DEVICE/gpu_capabilities.json")
             val gpuText = zip.getInputStream(gpu).bufferedReader().readText()
             assertTrue("GPU must be marked NOT_CAPTURED", gpuText.contains("NOT_CAPTURED"))
-            val depthShot = zip.getEntry("05_VISUAL_CAPTURE/depth.png")
-            val shotText = zip.getInputStream(depthShot).bufferedReader().readText()
-            assertTrue("GPU shots must not be fabricated", shotText.contains("NOT_CAPTURED"))
+            // B13: no text disguised as a PNG. Missing shots use .missing.json sidecars.
+            assertTrue("no fake depth.png entry", zip.getEntry("05_VISUAL_CAPTURE/depth.png") == null)
+            val depthMissing = zip.getEntry("05_VISUAL_CAPTURE/10_TAB03_V2_DEPTH.missing.json")
+            assertTrue("missing-shot sidecar must exist", depthMissing != null)
+            val shotText = zip.getInputStream(depthMissing).bufferedReader().readText()
+            assertTrue("missing shot must be honest", shotText.contains("NOT_CAPTURED"))
+            val cm = zip.getEntry("05_VISUAL_CAPTURE/capture_manifest.json")
+            assertTrue("capture manifest must exist", cm != null)
+            val cmText = zip.getInputStream(cm).bufferedReader().readText()
+            assertTrue("capture manifest must enumerate 15 standard shots", cmText.contains("\"expected_standard_shots\": 15"))
         }
     }
 }

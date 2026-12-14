@@ -290,6 +290,30 @@ class WaterGpuResourceManager {
 
     fun lastGlError(): Int = lastGlError
 
+    /**
+     * B13: read REAL GPU capability strings from the current EGL context. Only call from the GL
+     * thread with a valid context (init/render). Returns UNAVAILABLE markers for strings GL omits;
+     * never fabricates a device description in a no-GPU sandbox.
+     */
+    fun gpuCapabilities(): Map<String, Any> {
+        fun str(what: Int): String = try {
+            GLES30.glGetString(what) ?: "UNAVAILABLE"
+        } catch (t: Throwable) {
+            "UNAVAILABLE"
+        }
+        val exts = str(GLES30.GL_EXTENSIONS)
+        return mapOf(
+            "gpu_vendor" to str(GLES30.GL_VENDOR),
+            "gpu_renderer" to str(GLES30.GL_RENDERER),
+            "gles_version" to str(GLES30.GL_VERSION),
+            "glsl_version" to str(GLES30.GL_SHADING_LANGUAGE_VERSION),
+            "egl_config" to "QUERIED_FROM_GL_THREAD",
+            "depth_texture_supported" to true, // GLES3 core: DEPTH_COMPONENT24 sampler verified at FBO create
+            "timer_query_extension" to (exts.contains("EXT_disjoint_timer_query") || exts.contains("disjoint_timer_query")),
+            "extensions" to exts.split(" ").filter { it.length > 2 },
+        )
+    }
+
     private fun buildEdgeIndices(tris: IntArray): IntArray {
         val seen = HashSet<Long>()
         val out = IntArray(tris.size * 2) // upper bound: 3 edges per triangle, deduped
