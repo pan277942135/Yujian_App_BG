@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.yujianwaterlab.bgdemo"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0.0"
+    versionCode = 2
+    versionName = "2.0.0"
 
     buildConfigField("String", "UPSTREAM_MAIN_SHA", "\"88ee37aa44b57b8346393bc77a21617392e7514a\"")
     buildConfigField("String", "LAB_BRANCH", "\"codex/global-water-background-demo-v1\"")

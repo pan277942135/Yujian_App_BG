@@ -39,6 +39,20 @@ enum class SeedMode(val label: String) {
     DETERMINISTIC("固定 Seed"),
 }
 
+/** Tab03 renderer version selector (V1 legacy AGSL/Canvas vs V2 real GLES3 3D). */
+enum class Tab03Version(val label: String, val code: String) {
+    V1("V1.0 原始光学", "TAB03_V1_AGSL"),
+    V2("V2.0 真实三维", "TAB03_V2_GLES3_3D"),
+}
+
+/** Debug visualization mode for the V2 3D renderer. */
+enum class Water3DDebugMode(val code: Int, val label: String) {
+    NEUTRAL(0, "正常"),
+    DEPTH(1, "线性深度"),
+    NORMAL(2, "法线"),
+    WIREFRAME(3, "线框"),
+}
+
 enum class WaterRenderPath(val code: String) {
     ORIGINAL_MASTER_STATIC("ORIGINAL_MASTER_STATIC"),
     TAB01_CANVAS_AMBIENT("TAB01_CANVAS_AMBIENT"),
@@ -46,6 +60,8 @@ enum class WaterRenderPath(val code: String) {
     TAB02_API24_CANVAS_FALLBACK("TAB02_API24_CANVAS_FALLBACK"),
     TAB03_API33_AGSL_FULL("TAB03_API33_AGSL_FULL"),
     TAB03_API24_CANVAS_FALLBACK("TAB03_API24_CANVAS_FALLBACK"),
+    TAB03_V2_GLES3_3D("TAB03_V2_GLES3_3D"),
+    TAB03_V2_INITIALIZING("TAB03_V2_INITIALIZING"),
     DEGRADED_STATIC_SAFETY("DEGRADED_STATIC_SAFETY"),
 }
 

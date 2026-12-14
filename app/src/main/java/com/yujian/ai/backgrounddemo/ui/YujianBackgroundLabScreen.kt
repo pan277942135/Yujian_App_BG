@@ -55,7 +55,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.BuildConfig
 import com.example.R
 import com.yujian.ai.backgrounddemo.assets.GlobalWaterSceneAssets
+import com.yujian.ai.backgrounddemo.model.Tab03Version
 import com.yujian.ai.backgrounddemo.model.WaterTabId
+import com.yujian.ai.backgrounddemo.scene3d.gl.WaterBackground3DHost
+import com.yujian.ai.backgrounddemo.scene3d.gl.WaterScene3DRenderer.DebugMode
 import com.yujian.ai.backgrounddemo.telemetry.EvidenceZipExporter
 import com.yujian.ai.backgrounddemo.telemetry.WaterLabTelemetryRecorder
 import java.util.Locale
@@ -74,7 +77,8 @@ fun YujianBackgroundLabScreen(
     var viewportDensity by remember { mutableFloatStateOf(3f) }
 
     Box(modifier = modifier.fillMaxSize()) {
-        // Full-bleed edge-to-edge water background renderer
+        // Full-bleed edge-to-edge water background renderer (V1 path: Tab01/Tab02/Tab03-V1).
+        // When Tab03 V2 is active, the 3D GLES surface below is drawn on top of this layer.
         WaterBackgroundHost(
             activeTab = state.activeTab,
             parameters = state.activeParameters,
@@ -91,6 +95,27 @@ fun YujianBackgroundLabScreen(
             },
             modifier = Modifier.fillMaxSize(),
         )
+
+        // V2.0 real 3D water world (Tab03 only). GLSurfaceView over the 2D host; only instantiated
+        // when the user selects V2, so Tab01/Tab02 and all legacy tests are untouched.
+        if (state.activeTab == WaterTabId.TAB03 &&
+            state.tab03Version == Tab03Version.V2 &&
+            !state.compareOriginalMaster
+        ) {
+            WaterBackground3DHost(
+                modifier = Modifier.fillMaxSize(),
+                debugMode = when (state.v2DebugMode) {
+                    com.yujian.ai.backgrounddemo.model.Water3DDebugMode.NEUTRAL -> DebugMode.NEUTRAL
+                    com.yujian.ai.backgrounddemo.model.Water3DDebugMode.DEPTH -> DebugMode.DEPTH
+                    com.yujian.ai.backgrounddemo.model.Water3DDebugMode.NORMAL -> DebugMode.NORMAL
+                    com.yujian.ai.backgrounddemo.model.Water3DDebugMode.WIREFRAME -> DebugMode.WIREFRAME
+                },
+                driftEnabled = state.v2DriftEnabled,
+                paused = !state.activeParameters.motionEnabled,
+                onReady = { ready, _ -> viewModel.onV2Ready(ready, "") },
+                onFrameStats = { cpu, first -> viewModel.onV2FrameStats(cpu, first) },
+            )
+        }
 
         // Top floating tab selector + telemetry pill (leaves central ~60% clean!)
         Column(
@@ -249,6 +274,9 @@ fun YujianBackgroundLabScreen(
                         }
                     },
                     onUpdateParameters = { transform -> viewModel.updateActiveParameters(transform) },
+                    onTab03VersionChange = { viewModel.setTab03Version(it) },
+                    onV2DebugModeChange = { viewModel.setV2DebugMode(it) },
+                    onV2DriftChange = { viewModel.setV2DriftEnabled(it) },
                 )
             }
 

@@ -17,3 +17,6 @@ local.properties
 .env
 debug.keystore
 .android-preview/
+
+# Round build APK artifacts (binary, delivered separately)
+artifacts/

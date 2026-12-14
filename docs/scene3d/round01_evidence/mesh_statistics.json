@@ -1,0 +1,38 @@
+{
+  "document": "ROUND01_MESH_STATISTICS",
+  "note": "Derived from WaterSurfaceMesh/WaterFloorMesh.buildMesh() at runtime; index validity and degeneracy asserted by MeshTopologyTest.",
+  "surface": {
+    "grid": "64x64",
+    "vertex_count": 4225,
+    "triangle_count": 8192,
+    "index_count": 24576,
+    "position_bytes": 50700,
+    "normal_bytes": 50700,
+    "uv_bytes": 33800,
+    "index_bytes": 98304,
+    "wave_fields": 4,
+    "displacement": "Gerstner multi-direction",
+    "degenerate_triangles": 0
+  },
+  "floor": {
+    "grid": "48x48",
+    "vertex_count": 2401,
+    "triangle_count": 4608,
+    "index_count": 13824,
+    "position_bytes": 28812,
+    "normal_bytes": 28812,
+    "uv_bytes": 19208,
+    "index_bytes": 55296,
+    "terrain": "low-frequency sinusoid sum",
+    "degenerate_triangles": 0
+  },
+  "candidates_evaluated": {
+    "surface_grid_options": [
+      32,
+      64,
+      128
+    ],
+    "selected": 64,
+    "reason": "GPU budget: 64 yields 8192 triangles, 4x sampling of wave field, within mobile budget; 128 = 32768 triangles reserved for high-quality tier."
+  }
+}

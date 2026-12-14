@@ -50,6 +50,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.yujian.ai.backgrounddemo.assets.GlobalWaterSceneAssets
+import com.yujian.ai.backgrounddemo.model.Tab03Version
+import com.yujian.ai.backgrounddemo.model.Water3DDebugMode
 import com.yujian.ai.backgrounddemo.model.WaterTabId
 import java.util.Locale
 
@@ -64,6 +66,9 @@ fun LabControlSheet(
     onToggleControlsPanel: (Boolean) -> Unit,
     onExportEvidence: () -> Unit,
     onUpdateParameters: ((com.yujian.ai.backgrounddemo.model.WaterRenderParameters) -> com.yujian.ai.backgrounddemo.model.WaterRenderParameters) -> Unit,
+    onTab03VersionChange: (Tab03Version) -> Unit = {},
+    onV2DebugModeChange: (Water3DDebugMode) -> Unit = {},
+    onV2DriftChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val params = state.activeParameters
@@ -183,6 +188,53 @@ fun LabControlSheet(
                             label = { Text("${params.targetFpsCap} FPS") },
                             modifier = Modifier.testTag("fps_cap_toggle"),
                         )
+                    }
+
+                    // Tab03 V1/V2 version selector — real 3D renderer is selectable (no unwired code).
+                    if (state.activeTab == WaterTabId.TAB03) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Tab03Version.entries.forEach { ver ->
+                                FilterChip(
+                                    selected = state.tab03Version == ver,
+                                    onClick = { onTab03VersionChange(ver) },
+                                    label = { Text(ver.label, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.testTag("tab03_ver_${ver.name}"),
+                                )
+                            }
+                        }
+                        if (state.tab03Version == Tab03Version.V2) {
+                            Text(
+                                text = if (state.v2Ready) {
+                                    "GLES3 3D · READY · CPU ${String.format(Locale.US, "%.2f", state.v2CpuSubmitMs)}ms"
+                                } else {
+                                    "GLES3 3D · 初始化中…"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (state.v2Ready) Color(0xFF00796B) else Color(0xFFB07119),
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Water3DDebugMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = state.v2DebugMode == mode,
+                                        onClick = { onV2DebugModeChange(mode) },
+                                        label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("v2_debug_${mode.name}"),
+                                    )
+                                }
+                                FilterChip(
+                                    selected = state.v2DriftEnabled,
+                                    onClick = { onV2DriftChange(!state.v2DriftEnabled) },
+                                    label = { Text("相机漂移", style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.testTag("v2_drift_toggle"),
+                                )
+                            }
+                        }
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))

@@ -1,0 +1,67 @@
+package com.yujian.ai.backgrounddemo.scene3d
+
+import com.yujian.ai.backgrounddemo.scene3d.geometry.Vec3
+import com.yujian.ai.backgrounddemo.scene3d.mesh.WaterFloorMesh
+import com.yujian.ai.backgrounddemo.scene3d.mesh.WaterSurfaceMesh
+import kotlin.math.cos
+import kotlin.math.sin
+
+/**
+ * Scene aggregate root: single source of truth for camera, clock, light, medium, meshes and bubbles.
+ * Every renderer module consumes this object — no module defines its own coordinate/time/light system.
+ * Free of ViewModel/Compose dependencies so it can be migrated to Yujian_App_Aistudio standalone.
+ */
+class WaterScene3D(
+    val seed: Long = 0x57415445524C4432L,
+    val surfaceGridN: Int = 64,
+    val floorGridN: Int = 48,
+) {
+    val clock = WaterSceneClock()
+    val camera = WaterCamera3D(WaterCameraConfig(eye = Vec3(0f, -1f, 12f), target = Vec3(0f, -0.4f, 0f)))
+    val medium = WaterOpticalMedium.crystalCyan()
+
+    val surface = WaterSurfaceMesh(gridN = surfaceGridN, seed = seed)
+    val floor = WaterFloorMesh(gridN = floorGridN, seed = (seed xor 0x5A5A5A5A5A5A5A5AL))
+
+    /** Unified primary light direction (from upper-right per frozen master, region B). */
+    var lightDirection: Vec3 = Vec3(-0.55f, 0.72f, 0.42f).normalized()
+        private set
+    var lightColor: FloatArray = floatArrayOf(0.92f, 0.98f, 1.00f)
+        private set
+    var lightIntensity: Float = 1.0f
+
+    /** Production drift (low amplitude, disable-able) and debug pose are camera-level concerns. */
+    var driftEnabled: Boolean = true
+    var driftAmplitude: Float = 0.35f
+    var driftFrequency: Float = 0.08f
+
+    fun updateScene(timeSeconds: Float, aspect: Float) {
+        camera.setAspect(aspect)
+        if (driftEnabled) {
+            val dx = sin(timeSeconds * driftFrequency * 2f * Math.PI.toFloat()) * driftAmplitude
+            camera.setDebugPose(offsetX = dx, pitchDeg = sin(timeSeconds * driftFrequency * Math.PI.toFloat()) * 0.6f)
+        } else {
+            camera.setDebugPose(0f, 0f)
+        }
+    }
+
+    fun setLight(direction: Vec3, color: FloatArray, intensity: Float) {
+        lightDirection = direction.normalized()
+        lightColor = color.copyOf()
+        lightIntensity = intensity.coerceIn(0f, 4f)
+    }
+
+    fun sceneConfig(): Map<String, Any> = mapOf(
+        "seed" to seed,
+        "world_width" to surface.widthWorld,
+        "world_depth" to surface.depthWorld,
+        "water_height" to (surface.baseHeight - floor.baseHeight),
+        "camera_fov_deg" to camera.config.fovDegrees,
+        "camera_eye" to listOf(camera.eyePosition.x, camera.eyePosition.y, camera.eyePosition.z),
+        "surface_grid" to surfaceGridN,
+        "floor_grid" to floorGridN,
+        "light_direction" to listOf(lightDirection.x, lightDirection.y, lightDirection.z),
+        "sigma_a" to medium.sigmaA.toList(),
+        "sigma_s" to medium.sigmaS.toList(),
+    )
+}

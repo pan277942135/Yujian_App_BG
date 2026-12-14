@@ -3,6 +3,8 @@ package com.yujian.ai.backgrounddemo.ui
 import androidx.lifecycle.ViewModel
 import com.yujian.ai.backgrounddemo.model.PerformanceSnapshot
 import com.yujian.ai.backgrounddemo.model.SeedMode
+import com.yujian.ai.backgrounddemo.model.Tab03Version
+import com.yujian.ai.backgrounddemo.model.Water3DDebugMode
 import com.yujian.ai.backgrounddemo.model.WaterRenderParameters
 import com.yujian.ai.backgrounddemo.model.WaterTabId
 import com.yujian.ai.backgrounddemo.telemetry.EvidenceExportResult
@@ -27,6 +29,13 @@ data class WaterLabUiState(
     val telemetry: PerformanceSnapshot = PerformanceSnapshot(),
     val lastExportResult: EvidenceExportResult? = null,
     val exportMessage: String? = null,
+    // V2.0 3D additions (Tab03 only)
+    val tab03Version: Tab03Version = Tab03Version.V1,
+    val v2DebugMode: Water3DDebugMode = Water3DDebugMode.NEUTRAL,
+    val v2DriftEnabled: Boolean = true,
+    val v2Ready: Boolean = false,
+    val v2CpuSubmitMs: Float = 0f,
+    val v2FirstFrameDrawn: Boolean = false,
 ) {
     val activeParameters: WaterRenderParameters
         get() = parametersByTab[activeTab] ?: WaterRenderParameters.defaultsFor(activeTab)
@@ -107,5 +116,27 @@ class YujianBackgroundLabViewModel : ViewModel() {
 
     fun dismissExportMessage() {
         _uiState.update { it.copy(exportMessage = null) }
+    }
+
+    fun setTab03Version(version: Tab03Version) {
+        _uiState.update { it.copy(tab03Version = version) }
+    }
+
+    fun setV2DebugMode(mode: Water3DDebugMode) {
+        _uiState.update { it.copy(v2DebugMode = mode) }
+    }
+
+    fun setV2DriftEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(v2DriftEnabled = enabled) }
+    }
+
+    fun onV2Ready(ready: Boolean, detail: String) {
+        _uiState.update { it.copy(v2Ready = ready) }
+    }
+
+    fun onV2FrameStats(cpuSubmitMs: Float, firstFrame: Boolean) {
+        _uiState.update {
+            it.copy(v2CpuSubmitMs = cpuSubmitMs, v2FirstFrameDrawn = firstFrame)
+        }
     }
 }
