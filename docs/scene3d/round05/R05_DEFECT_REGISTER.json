@@ -72,8 +72,8 @@
       "fix_description": "Create real sampler-able depth texture attachment (DEPTH_COMPONENT24/DEPTH_COMPONENT32F), check capability + framebuffer completeness, set filtering/wrap, disable depth compare. Reconstruct world position from NDC + real depth via inverseViewProjection + camera position; rayDistance = length(worldPos - cameraPos). Handle background/clear depth with finite water integration bounds. Remove color proxy in V2 path.",
       "regression_tests": "SceneDepthAttachmentTest, WorldPositionReconstructionTest, VolumetricRayIntervalTest",
       "runtime_evidence": "depth texture GL capture (PENDING no GPU)",
-      "fix_commit_sha": "PENDING",
-      "verification_status": "CODE_TEST_PENDING_GPU_RUNTIME_PENDING"
+      "fix_commit_sha": "R05 pending",
+      "verification_status": "CODE_TEST_PASS_GPU_RUNTIME_PENDING"
     },
     {
       "defect_id": "B04",
@@ -86,8 +86,8 @@
       "fix_description": "Single-scattering integral Lscatter = Σ(LightRadiance*LightTrans*sigmaS*Phase*ViewTrans*StepLength); remove double strength multiply; implement real depth-aware upsample using full-res depth + low-res depth weights; composite Lout=Lsurface*Tview+Lscatter with single medium computation; eliminate redundant scene redraw via blit or shared color attachment where possible.",
       "regression_tests": "VolumetricIntegrationConvergenceTest, DepthAwareCompositeTest, OpticalEnergyConsistencyTest",
       "runtime_evidence": "4/8/16-step convergence screenshots (PENDING no GPU)",
-      "fix_commit_sha": "PENDING",
-      "verification_status": "CODE_TEST_PENDING_GPU_RUNTIME_PENDING"
+      "fix_commit_sha": "R05 pending",
+      "verification_status": "CODE_TEST_PASS_GPU_RUNTIME_PENDING"
     },
     {
       "defect_id": "B05",
@@ -100,8 +100,8 @@
       "fix_description": "Introduce unified WaterWaveField (wave dir/amplitude/steepness/wavelength/speed/phase/time/seed/surface height/light dir/color/intensity/IOR/medium). Share one GLSL function (or uniform block / low-res refraction field texture) across surface displacement, caustic generation and volume ingress. Caustics driven by surface normal/refraction field, not independent noise.",
       "regression_tests": "WaveOpticsCausalityTest, SharedLightTransportTest",
       "runtime_evidence": "before/after parameter GPU screenshots (PENDING no GPU)",
-      "fix_commit_sha": "PENDING",
-      "verification_status": "CODE_TEST_PENDING_GPU_RUNTIME_PENDING"
+      "fix_commit_sha": "R05 pending",
+      "verification_status": "CODE_TEST_PASS_GPU_RUNTIME_PENDING"
     },
     {
       "defect_id": "B06",
@@ -114,8 +114,8 @@
       "fix_description": "Define explicit normal/incident orientation + eta per path. Ensure ReflectionWeight+TransmissionWeight=1; TIR -> (1,0). Use real IOR critical angle. Separate underwater view (water->air) from light ingress (air->water). CPU reference and GPU shader share the same definitions.",
       "regression_tests": "UnderwaterInterfaceOrientationTest, FresnelEnergyTest, TotalInternalReflectionGpuContractTest",
       "runtime_evidence": "TIR boundary GPU contract (PENDING no GPU)",
-      "fix_commit_sha": "PENDING",
-      "verification_status": "CODE_TEST_PENDING_GPU_RUNTIME_PENDING"
+      "fix_commit_sha": "R05 pending",
+      "verification_status": "CODE_TEST_PASS_GPU_RUNTIME_PENDING"
     },
     {
       "defect_id": "B07",
@@ -184,8 +184,8 @@
       "fix_description": "Pack distance-dependent opacity + light coupling into instance data; compute highlight from uLightDir in billboard/screen space; alpha sort back-to-front (or documented equivalent); screen-projected safe-corridor check; depth-tested against surface/floor; preserve near-large/far-small and edge distribution.",
       "regression_tests": "BubbleDepthOcclusionTest, BubbleLightCouplingTest, BubbleSafeCorridorTest",
       "runtime_evidence": "bubble light/sorting GPU capture (PENDING no GPU)",
-      "fix_commit_sha": "PENDING",
-      "verification_status": "CODE_TEST_PENDING_GPU_RUNTIME_PENDING"
+      "fix_commit_sha": "R05 pending",
+      "verification_status": "CODE_TEST_PASS_GPU_RUNTIME_PENDING"
     },
     {
       "defect_id": "B12",
