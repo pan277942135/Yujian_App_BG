@@ -1,0 +1,185 @@
+{
+  "document": "V2_MASTER_REGION_ANALYSIS",
+  "purpose": "Quantified frozen-master region identity used to anchor the V2.0 3D camera composition.",
+  "master_asset": {
+    "path": "global_water_v1/master/global_water_background_v2_1_master.png",
+    "width_px": 934,
+    "height_px": 1685,
+    "bytes": 1454654,
+    "sha256": "96fc73374a5cb0f4a704631e381d6bc1e4f443c4d4257b67c46c4f0083f53bea",
+    "color_space": "sRGB (no embedded ICC; decoded to linear for luminance math)"
+  },
+  "measurement_method": {
+    "rgb": "arithmetic mean of 8-bit sRGB channels over region box",
+    "luminance": "Rec.709 linear luminance via sRGB->linear transfer",
+    "contrast": "standard deviation of linear luminance",
+    "texture_frequency": "mean magnitude of luminance gradient (central difference)",
+    "high_frequency_ratio": "fraction of pixels with gradient > mean + 1 std",
+    "threshold_policy": "REGIONS AND BOXES ARE FROZEN FROM V1 MANIFEST; values are measured once and must not be re-tuned to force a gate."
+  },
+  "regions": {
+    "A_TOP_SURFACE_OPTICS": {
+      "box_normalized": [
+        0.0,
+        0.0,
+        1.0,
+        0.14
+      ],
+      "pixel_span": [
+        0,
+        0,
+        934,
+        235
+      ],
+      "area_ratio_of_frame": 0.14,
+      "mean_srgb_rgb": [
+        171.8,
+        238.0,
+        247.6
+      ],
+      "mean_hex_srgb": "#ACEEF8",
+      "mean_linear_luminance": 0.77995,
+      "contrast_linear_luma_std": 0.11396,
+      "texture_frequency_mean_gradient": 0.01029,
+      "high_frequency_pixel_ratio": 0.08112,
+      "visual_role": "Continuous water-air interface cues; must map to 3D surface plane in upper frustum."
+    },
+    "B_UPPER_RIGHT_SUNLIGHT": {
+      "box_normalized": [
+        0.58,
+        0.0,
+        1.0,
+        0.34
+      ],
+      "pixel_span": [
+        541,
+        0,
+        934,
+        572
+      ],
+      "area_ratio_of_frame": 0.1428,
+      "mean_srgb_rgb": [
+        185.2,
+        240.1,
+        244.0
+      ],
+      "mean_hex_srgb": "#B9F0F4",
+      "mean_linear_luminance": 0.79975,
+      "contrast_linear_luma_std": 0.08824,
+      "texture_frequency_mean_gradient": 0.00524,
+      "high_frequency_pixel_ratio": 0.04101,
+      "visual_role": "Primary directional light origin; drives unified light vector and volumetric ingress."
+    },
+    "C_CENTER_QUIET_WATER": {
+      "box_normalized": [
+        0.2,
+        0.24,
+        0.8,
+        0.72
+      ],
+      "pixel_span": [
+        186,
+        404,
+        747,
+        1213
+      ],
+      "area_ratio_of_frame": 0.288,
+      "mean_srgb_rgb": [
+        150.6,
+        236.2,
+        249.9
+      ],
+      "mean_hex_srgb": "#97ECFA",
+      "mean_linear_luminance": 0.73705,
+      "contrast_linear_luma_std": 0.04674,
+      "texture_frequency_mean_gradient": 0.00324,
+      "high_frequency_pixel_ratio": 0.10793,
+      "visual_role": "Business-safe central corridor; keep low contrast, low texture, no large light occluders."
+    },
+    "D_BOTTOM_CAUSTIC_FLOOR": {
+      "box_normalized": [
+        0.0,
+        0.64,
+        1.0,
+        1.0
+      ],
+      "pixel_span": [
+        0,
+        1078,
+        934,
+        1685
+      ],
+      "area_ratio_of_frame": 0.36,
+      "mean_srgb_rgb": [
+        107.3,
+        219.2,
+        234.0
+      ],
+      "mean_hex_srgb": "#6BDBEA",
+      "mean_linear_luminance": 0.60014,
+      "contrast_linear_luma_std": 0.04803,
+      "texture_frequency_mean_gradient": 0.00424,
+      "high_frequency_pixel_ratio": 0.08826,
+      "visual_role": "Caustic receiving floor; world-space anchored, perspective near-large far-small."
+    },
+    "E_LEFT_BUBBLE_CORRIDOR": {
+      "box_normalized": [
+        0.04,
+        0.3,
+        0.2,
+        1.0
+      ],
+      "pixel_span": [
+        37,
+        505,
+        186,
+        1685
+      ],
+      "area_ratio_of_frame": 0.112,
+      "mean_srgb_rgb": [
+        125.8,
+        225.4,
+        241.8
+      ],
+      "mean_hex_srgb": "#7EE1F2",
+      "mean_linear_luminance": 0.65264,
+      "contrast_linear_luma_std": 0.07534,
+      "texture_frequency_mean_gradient": 0.00369,
+      "high_frequency_pixel_ratio": 0.10946,
+      "visual_role": "Left particle/bubble spawn corridor; preserve edge distribution bias."
+    },
+    "F_RIGHT_BUBBLE_CORRIDOR": {
+      "box_normalized": [
+        0.8,
+        0.3,
+        0.96,
+        1.0
+      ],
+      "pixel_span": [
+        747,
+        505,
+        896,
+        1685
+      ],
+      "area_ratio_of_frame": 0.112,
+      "mean_srgb_rgb": [
+        116.0,
+        222.4,
+        237.3
+      ],
+      "mean_hex_srgb": "#74DEED",
+      "mean_linear_luminance": 0.62547,
+      "contrast_linear_luma_std": 0.06026,
+      "texture_frequency_mean_gradient": 0.00405,
+      "high_frequency_pixel_ratio": 0.06957,
+      "visual_role": "Right particle/bubble spawn corridor; preserve edge distribution bias."
+    }
+  },
+  "camera_composition_constraints": {
+    "surface_plane": "Map region A to upper frustum water surface plane; do not enlarge beyond ~14% screen height.",
+    "primary_light_direction_source": "Region B centroid + manifest sunlight_origin (0.94,0.04); unified light vector.",
+    "center_safe_corridor": "Region C must remain low-texture and unobstructed; target contrast <= measured baseline * 1.25.",
+    "caustic_floor": "Region D must be world-space anchored, near-large/far-small; do not paste as screen overlay."
+  },
+  "source_attribution": "Derived measurement of frozen master from pan277942135/Yujian_App_Aistudio @ 88ee37aa (Project Internal)."
+}
