@@ -24,6 +24,13 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Prepare Android SDK and CI debug signing
+        run: |
+          sdkmanager "platforms;android-36.1" "build-tools;36.0.0"
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
       - name: AGSL static shader validation
         run: |
           python3 - << 'EOF'
@@ -100,9 +107,11 @@ jobs:
         with:
           name: Yujian-Background-Demo-V1.0-debug.apk
           path: ci-artifacts/Yujian-Background-Demo-V1.0-debug.apk
+          if-no-files-found: error
 
       - name: Upload CI Evidence ZIP Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Yujian-Background-Demo-V1.0-CI-Evidence.zip
           path: ci-artifacts/Yujian-Background-Demo-V1.0-CI-Evidence.zip
+          if-no-files-found: error
