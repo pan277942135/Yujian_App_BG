@@ -43,7 +43,7 @@ android {
     buildConfigField("String", "BUILD_ID", "\"${buildId}\"")
     buildConfigField("String", "BUILD_TIME", "\"${buildTime}\"")
     buildConfigField("String", "GOAL_ID", "\"YUJIAN_GLOBAL_WATER_BACKGROUND_3D_V2_0_GOAL_V1_0\"")
-    buildConfigField("String", "ROUND_ID", "\"WATER_WORLD_BACKGROUND_3D_V2_ROUND05_AUDIT_CLOSURE\"")
+    buildConfigField("String", "ROUND_ID", "\"WATER_WORLD_BACKGROUND_3D_V2_ROUND06_FINAL_CLOSURE\"")
     // Legacy fields kept for the frozen V1 exporter/tests; now backed by real git values.
     buildConfigField("String", "UPSTREAM_MAIN_SHA", "\"${upstreamMain}\"")
     buildConfigField("String", "LAB_BRANCH", "\"${sourceBranch}\"")

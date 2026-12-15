@@ -116,7 +116,7 @@ jobs:
           cat << EOF > ci-artifacts/evidence/ci_build_manifest.json
           {
             "goal_id": "YUJIAN_GLOBAL_WATER_BACKGROUND_3D_V2_0_GOAL_V1_0",
-            "round_id": "WATER_WORLD_BACKGROUND_3D_V2_ROUND05_AUDIT_CLOSURE",
+            "round_id": "WATER_WORLD_BACKGROUND_3D_V2_ROUND06_FINAL_CLOSURE",
             "commit_sha": "$LOCAL_SHA",
             "actions_head_sha": "$ACTIONS_SHA",
             "exact_head_check": "$EXACT_HEAD_CHECK",

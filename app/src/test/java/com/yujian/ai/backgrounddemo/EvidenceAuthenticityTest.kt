@@ -64,7 +64,7 @@ class EvidenceAuthenticityTest {
             Pair(bi, src)
         }
         assertTrue("goal id real", z.first.contains("YUJIAN_GLOBAL_WATER_BACKGROUND_3D_V2_0_GOAL_V1_0"))
-        assertTrue("round id real", z.first.contains("WATER_WORLD_BACKGROUND_3D_V2_ROUND05"))
+        assertTrue("round id real", z.first.contains("WATER_WORLD_BACKGROUND_3D_V2_ROUND06"))
         assertTrue("source sha real 40-hex", Regex("\"source_commit_sha\":\\s*\"[0-9a-f]{40}\"").containsMatchIn(z.second))
         assertFalse("no recorded-at-final-build placeholder", z.second.contains("RECORDED_AT_FINAL_BUILD"))
     }
@@ -147,7 +147,15 @@ class EvidenceAuthenticityTest {
         val host = File("src/main/java/com/yujian/ai/backgrounddemo/scene3d/gl/WaterBackground3DHost.kt").readText()
         assertTrue("immutable HostSnapshot", host.contains("data class HostSnapshot"))
         assertTrue("capture on GL thread", host.contains("fun captureSnapshot(): HostSnapshot"))
-        assertTrue("legacy accessor deprecated", host.contains("@Deprecated"))
+        // R06-D C10: full immutable evidence snapshot + async capture; old mutable accessors removed.
+        assertTrue("full immutable evidence snapshot", host.contains("fun captureEvidenceSnapshot("))
+        assertTrue("async GL-thread capture", host.contains("fun captureEvidenceAsync("))
+        assertFalse("sceneSnapshot accessor removed", host.contains("fun sceneSnapshot()"))
+        val screen = File("src/main/java/com/yujian/ai/backgrounddemo/ui/YujianBackgroundLabScreen.kt").readText()
+        assertFalse("Screen no longer reads mutable renderer", screen.contains("host.renderer3d"))
+        assertFalse("Screen no longer reads mutable profiler", screen.contains("host.profiler"))
+        assertFalse("Screen no longer reads mutable sceneSnapshot", screen.contains("host.sceneSnapshot()"))
+        assertTrue("Screen uses immutable export", screen.contains("exportImmutable("))
     }
 
     @Test

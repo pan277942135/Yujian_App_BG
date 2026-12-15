@@ -52,6 +52,10 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import androidx.compose.runtime.rememberCoroutineScope
 import com.example.BuildConfig
 import com.example.R
 import com.yujian.ai.backgrounddemo.assets.GlobalWaterSceneAssets
@@ -79,6 +83,7 @@ fun YujianBackgroundLabScreen(
     var viewportHeight by remember { mutableIntStateOf(2400) }
     var viewportDensity by remember { mutableFloatStateOf(3f) }
     var v2Host by remember { mutableStateOf<WaterGLSurfaceView?>(null) }
+    val exportScope = rememberCoroutineScope()
 
     Box(modifier = modifier.fillMaxSize()) {
         // Full-bleed edge-to-edge water background renderer (V1 path: Tab01/Tab02/Tab03-V1).
@@ -350,50 +355,47 @@ fun YujianBackgroundLabScreen(
                     onV2SceneParamChange = { viewModel.updateV2SceneParams(it) },
                     onV2ResetScene = { viewModel.resetV2SceneParams() },
                     onExportV2Evidence = {
-                        runCatching {
-                            val host = v2Host
-                            if (host == null) {
-                                viewModel.onEvidenceExported(null, "V2 渲染器尚未就绪，无法导出")
-                            } else {
-                                val result = EvidenceZipExporterV2.export(
-                                    context = context,
-                                    recorder = telemetryRecorder,
-                                    scene = host.sceneSnapshot(),
-                                    renderer = host.renderer3d,
-                                    profiler = host.profiler,
-                                    quality = host.quality,
-                                    activeTab = state.activeTab,
-                                    tab03Version = state.tab03Version,
-                                    parameters = state.activeParameters,
-                                    seedMode = state.seedMode,
-                                    snapshot = state.telemetry,
-                                    manifest = loadedAssets?.manifest,
-                                    viewportWidth = viewportWidth,
-                                    viewportHeight = viewportHeight,
-                                    density = viewportDensity,
-                                )
-                                viewModel.onEvidenceExported(
-                                    null,
-                                    "已导出 V2 Evidence: ${result.zipFile.name} (${result.entryCount} 条目, ${result.byteSize / 1024} KiB)",
-                                )
-                                val uri = FileProvider.getUriForFile(
-                                    context,
-                                    "${BuildConfig.APPLICATION_ID}.fileprovider",
-                                    result.zipFile,
-                                )
-                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "application/zip"
-                                    putExtra(Intent.EXTRA_STREAM, uri)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        // C10: no mutable scene/renderer/profiler/quality crosses to export. The GL
+                        // thread builds ONE immutable snapshot; PNG/ZIP IO runs on Dispatchers.IO.
+                        // C11-A: a failed/not-ready V2 still exports truthful diagnostic evidence.
+                        val host = v2Host
+                        if (host == null) {
+                            viewModel.onEvidenceExported(null, "V2 视图尚未创建，无法导出诊断快照")
+                        } else {
+                            host.captureEvidenceAsync { snap ->
+                                exportScope.launch(Dispatchers.IO) {
+                                    runCatching {
+                                        val result = EvidenceZipExporterV2.exportImmutable(
+                                            context = context,
+                                            recorder = telemetryRecorder,
+                                            snapshot = snap,
+                                        )
+                                        withContext(Dispatchers.Main) {
+                                            viewModel.onEvidenceExported(
+                                                null,
+                                                "已导出 V2 Evidence: ${result.zipFile.name} (${result.entryCount} 条目, ${result.byteSize / 1024} KiB)",
+                                            )
+                                            val uri = FileProvider.getUriForFile(
+                                                context, "${BuildConfig.APPLICATION_ID}.fileprovider", result.zipFile,
+                                            )
+                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "application/zip"
+                                                putExtra(Intent.EXTRA_STREAM, uri)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(
+                                                Intent.createChooser(shareIntent, "分享 V2 诊断证据包")
+                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                            )
+                                        }
+                                    }.onFailure { err ->
+                                        withContext(Dispatchers.Main) {
+                                            telemetryRecorder.recordError("V2 Evidence export failed: ${err.message}")
+                                            viewModel.onEvidenceExported(null, "V2 导出失败: ${err.message}")
+                                        }
+                                    }
                                 }
-                                context.startActivity(
-                                    Intent.createChooser(shareIntent, "分享 V2 诊断证据包")
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                )
                             }
-                        }.onFailure { err ->
-                            telemetryRecorder.recordError("V2 Evidence export failed: ${err.message}")
-                            viewModel.onEvidenceExported(null, "V2 导出失败: ${err.message}")
                         }
                     },
                 )

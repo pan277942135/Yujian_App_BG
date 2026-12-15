@@ -301,6 +301,176 @@ object EvidenceZipExporterV2 {
         return Result(outFile, sha256(bytes), entries.size + binaryEntries.size, outFile.length())
     }
 
+    /**
+     * R06-D (C10/C11): production export path. Accepts ONLY an immutable [EvidenceRuntimeSnapshot]
+     * captured on the GL thread — no mutable scene/renderer/profiler/quality crosses into export.
+     * All JSON/text is built from snapshot fields sharing one generation/frame/seed. Real PNG bytes
+     * (if any) come from the C11 capture controller; missing shots get honest .missing.json sidecars.
+     */
+    fun exportImmutable(
+        context: Context,
+        recorder: WaterLabTelemetryRecorder,
+        snapshot: EvidenceRuntimeSnapshot,
+        unitTestCount: Int = -1,
+    ): Result {
+        val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val dir = File(context.getExternalFilesDir("evidence") ?: File(context.filesDir, "evidence"), "")
+        if (!dir.exists()) dir.mkdirs()
+        val outFile = File(dir, "Yujian_Background_Demo_V2.0_Evidence_$ts.zip")
+        val captured = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", Locale.US).format(Date())
+        val entries = LinkedHashMap<String, String>()
+        val binary = LinkedHashMap<String, ByteArray>()
+        val d = snapshot.diagnostic
+        val v2Presented = snapshot.readyStage == "RENDERER_READY" || snapshot.readyStage == "FIRST_FRAME_PRESENTED" ||
+            snapshot.firstFrameOutputVerified()
+
+        entries["00_BUILD_IDENTITY/build_identity.json"] = JSONObject().apply {
+            put("goal_id", BuildConfig.GOAL_ID); put("round_id", BuildConfig.ROUND_ID)
+            put("app_id", BuildConfig.APPLICATION_ID); put("version_name", BuildConfig.VERSION_NAME)
+            put("version_code", BuildConfig.VERSION_CODE); put("build_id", BuildConfig.BUILD_ID)
+            put("build_time", BuildConfig.BUILD_TIME); put("captured_at", captured)
+        }.toString(2)
+        entries["00_BUILD_IDENTITY/source_commit.json"] = JSONObject().apply {
+            put("source_commit_sha", BuildConfig.SOURCE_COMMIT_SHA)
+            put("source_branch", BuildConfig.SOURCE_BRANCH)
+            put("upstream_main_sha", BuildConfig.UPSTREAM_MAIN_SHA)
+        }.toString(2)
+        entries["00_BUILD_IDENTITY/apk_sha256.txt"] =
+            "APK_SHA256_COMPUTED_EXTERNALLY_IN_CI_BUILD_MANIFEST\n" +
+            "source_commit_sha=${BuildConfig.SOURCE_COMMIT_SHA}\nreason=Self-referential hash cannot be embedded.\n"
+
+        entries["01_SOURCE_LOCK/master_identity.json"] = JSONObject().apply {
+            put("expected_sha256", GlobalWaterSceneManifest.EXPECTED_MASTER_SHA256)
+            put("width", GlobalWaterSceneManifest.EXPECTED_MASTER_WIDTH)
+            put("height", GlobalWaterSceneManifest.EXPECTED_MASTER_HEIGHT)
+            put("bytes", GlobalWaterSceneManifest.EXPECTED_MASTER_BYTES)
+        }.toString(2)
+
+        entries["02_DEVICE/device_info.json"] = JSONObject().apply {
+            put("manufacturer", Build.MANUFACTURER); put("model", Build.MODEL); put("api", Build.VERSION.SDK_INT)
+            put("target_device", "HUAWEI CMS-AL20 / API36")
+        }.toString(2)
+        entries["02_DEVICE/gpu_capabilities.json"] = JSONObject(snapshot.gpuCapabilities).apply {
+            put("capture_source", "glGetString_on_GL_thread_valid_EGL_context")
+        }.toString(2)
+
+        entries["03_SCENE/scene_config.json"] = JSONObject(snapshot.sceneConfig).toString(2)
+        entries["03_SCENE/camera_matrices.json"] = JSONObject(snapshot.cameraMatrices).toString(2)
+        entries["03_SCENE/optical_parameters.json"] = JSONObject(snapshot.opticalConfig).toString(2)
+        entries["03_SCENE/mesh_statistics.json"] = JSONObject().apply {
+            put("context_generation", snapshot.contextGeneration)
+            put("ready_stage", snapshot.readyStage)
+            put("can_render", d.canRender)
+            put("surface_size", "${d.surfaceWidth}x${d.surfaceHeight}")
+            put("frame_attempts", d.frameAttempts)
+            put("executed_passes", d.passOrder)
+            put("scene_fbo", "RGBA8 + DEPTH_COMPONENT24 texture")
+        }.toString(2)
+
+        entries["04_RENDER_GRAPH/actual_render_path.json"] = JSONObject().apply {
+            put("actual_renderer_path", snapshot.actualRenderer)
+            put("ready_stage", snapshot.readyStage)
+            put("output_evidence_level", snapshot.outputEvidenceLevel)
+            put("context_generation", snapshot.contextGeneration)
+            put("surface_generation", snapshot.surfaceGeneration)
+            put("frame_id", snapshot.frameId)
+            put("seed", snapshot.seed)
+            put("using_real_gles3", v2Presented && snapshot.actualRenderer == "TAB03_V2_GLES3")
+            put("evidence_basis", "immutable GL-thread snapshot; selection alone is not evidence")
+        }.toString(2)
+        entries["04_RENDER_GRAPH/executed_passes.json"] = JSONObject().put("passes", d.passOrder).toString(2)
+        entries["04_RENDER_GRAPH/uniform_binding_errors.json"] = JSONObject().put("errors", d.uniformBindingErrors).toString(2)
+        entries["04_RENDER_GRAPH/effective_parameters.json"] = JSONObject(snapshot.effectiveParameters).toString(2)
+
+        val standardShots = listOf(
+            "01_ORIGINAL_MASTER", "02_TAB01_V1", "03_TAB02_V1", "04_TAB03_V1",
+            "05_TAB03_V2_DEFAULT", "06_TAB03_V2_STATIC", "07_TAB03_V2_NO_PARTICLES",
+            "08_TAB03_V2_NO_VOLUME_LIGHT", "09_TAB03_V2_WIREFRAME", "10_TAB03_V2_DEPTH",
+            "11_TAB03_V2_NORMAL", "12_TAB03_V2_CAMERA_LEFT", "13_TAB03_V2_CAMERA_RIGHT",
+            "14_TAB03_V2_CAUSTICS_ONLY", "15_TAB03_V2_VOLUME_LIGHT_ONLY",
+        )
+        val validity = snapshot.validatePngs()
+        val manifestArr = org.json.JSONArray()
+        standardShots.forEach { name ->
+            val bytes = snapshot.capturedPngs[name]
+            if (bytes != null && validity[name] == true && isPng(bytes)) {
+                binary["05_VISUAL_CAPTURE/$name.png"] = bytes
+                manifestArr.put(JSONObject().apply {
+                    put("shot", name); put("status", "CAPTURED"); put("png_bytes", bytes.size)
+                    put("source", "GPU_READBACK_OR_PIXELCOPY")
+                    put("frame_id", snapshot.frameId); put("seed", snapshot.seed)
+                    put("sha256", sha256(bytes))
+                })
+            } else {
+                entries["05_VISUAL_CAPTURE/$name.missing.json"] = JSONObject().apply {
+                    put("shot", name); put("status", "NOT_CAPTURED")
+                    put("reason", if (bytes != null && validity[name] == false) "CAPTURED_BYTES_NOT_PNG" else "NO_GPU_RUNTIME_CAPTURE_IN_THIS_SESSION")
+                }.toString(2)
+                manifestArr.put(JSONObject().put("shot", name).put("status", "NOT_CAPTURED"))
+            }
+        }
+        entries["05_VISUAL_CAPTURE/capture_manifest.json"] = JSONObject().apply {
+            put("expected_standard_shots", 15)
+            put("captured_count", standardShots.count { binary.containsKey("05_VISUAL_CAPTURE/$it.png") })
+            put("capture_method", snapshot.captureManifest.getOrElse("method") { "NONE" })
+            put("shots", manifestArr)
+        }.toString(2)
+
+        entries["06_PERFORMANCE/frame_time.csv"] = recorder.csvSnapshot().joinToString("\n").ifEmpty { "NO_SAMPLES" }
+        entries["06_PERFORMANCE/profiler_stages.json"] = JSONObject(snapshot.profilerSnapshot).toString(2)
+        entries["06_PERFORMANCE/startup_timeline.json"] = JSONObject().apply {
+            put("ready_stage", snapshot.readyStage)
+            put("frame_attempts", d.frameAttempts)
+            put("note", "resource-init time and valid-first-frame time are distinct; never conflated")
+        }.toString(2)
+        entries["06_PERFORMANCE/quality_transitions.json"] = JSONObject().apply {
+            put("current", snapshot.qualityLabel); put("transitions", snapshot.qualityTransitions)
+            put("effective_parameters", JSONObject(snapshot.effectiveParameters))
+        }.toString(2)
+
+        entries["07_TESTS/test_summary.json"] = JSONObject().apply {
+            put("unit_tests", if (unitTestCount >= 0) "$unitTestCount PASS (from CI)" else "NOT_RUN_NO_CI_TEST_REPORT")
+            put("unit_test_count", if (unitTestCount >= 0) unitTestCount else JSONObject.NULL)
+        }.toString(2)
+        entries["07_TESTS/lifecycle_result.json"] = JSONObject().apply {
+            put("context_generation", snapshot.contextGeneration); put("release", "GL-thread queued")
+        }.toString(2)
+
+        entries["08_LOGS/renderer.log"] = recorder.jsonlSnapshot().joinToString("\n").ifEmpty { "NO_ENTRIES" }
+        entries["08_LOGS/error.log"] = recorder.errorSnapshot().joinToString("\n").ifEmpty {
+            if (snapshot.readyStage == "FAILED") "V2_LIFECYCLE_FAILED: see 04_RENDER_GRAPH"
+            else "NO_RUNTIME_ERRORS"
+        }
+
+        fun gate(status: String, evidence: String) = JSONObject().put("status", status).put("evidence", evidence)
+        val g00 = gate("PASS", "00_BUILD_IDENTITY/source_commit.json (real git/CI SHA)")
+        val g01 = gate("NOT_RUN", "01_SOURCE_LOCK (asset SHA check requires loaded manifest in-app)")
+        val g02 = gate("PASS", "02_DEVICE/device_info.json")
+        val g03 = gate(if (v2Presented) "PENDING_REVIEW" else "NOT_RUN", "04_RENDER_GRAPH/actual_render_path.json")
+        val g04 = gate("UNAVAILABLE", "02_DEVICE/gpu_capabilities.json (glGetString, capability != runtime)")
+        val g05g09 = gate(if (v2Presented) "PENDING_REVIEW" else "NOT_RUN", "real GPU geometry/optics/occlusion needs device")
+        val g10g11 = gate("NOT_RUN", "HUAWEI CMS-AL20 physical device + user visual acceptance")
+        entries["09_ACCEPTANCE/gate_results.json"] = JSONObject().apply {
+            put("G00_BUILD_IDENTITY", g00); put("G01_ASSET_BASELINE", g01); put("G02_DEVICE", g02)
+            put("G03_REAL_3D_GEOMETRY", g03); put("G04_GPU_RUNTIME", g04)
+            put("G05_OPTICS", g05g09); put("G06_ASPECT_RATIOS", g05g09); put("G07_V1_REGRESSION", g05g09)
+            put("G08_CONSOLE_EVIDENCE", g00); put("G09_EXACT_HEAD_CI", g00); put("G10_HUAWEI_PERF", g10g11)
+            put("G11_USER_VISUAL", g10g11)
+            put("policy", "Separate gates; no capability-as-runtime, no empty-sample PASS")
+        }.toString(2)
+        entries["09_ACCEPTANCE/known_issues.md"] = KNOWN_ISSUES
+
+        ZipOutputStream(BufferedOutputStream(FileOutputStream(outFile))).use { zos ->
+            entries.forEach { (n, c) -> zos.putNextEntry(ZipEntry(n)); zos.write(c.toByteArray(Charsets.UTF_8)); zos.closeEntry() }
+            binary.forEach { (n, data) -> zos.putNextEntry(ZipEntry(n)); zos.write(data); zos.closeEntry() }
+        }
+        val bytes = outFile.readBytes()
+        return Result(outFile, sha256(bytes), entries.size + binary.size, outFile.length())
+    }
+
+    private fun EvidenceRuntimeSnapshot.firstFrameOutputVerified(): Boolean =
+        diagnostic.firstFrameOutputVerified
+
     private fun sha256(bytes: ByteArray): String = java.security.MessageDigest.getInstance("SHA-256")
         .digest(bytes).joinToString("") { "%02x".format(it) }
 

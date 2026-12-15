@@ -77,11 +77,14 @@ class WaterGLSurfaceView @JvmOverloads constructor(
         val diagnostic: WaterScene3DRenderer.DiagnosticSnapshot,
     )
 
-    /** TRANSITIONAL: kept only so legacy Screen compiles until R06-D (C10) rewrites the export path. */
-    @Deprecated("Use captureSnapshot(); R06-D removes this from the production export path")
-    fun sceneSnapshot(): WaterScene3D = scene3d
+    /** C10: sceneSnapshot()/direct mutable accessors REMOVED — production uses immutable snapshots only. */
 
-    /** Called on the GL thread; returns an immutable copy safe to cross threads. */
+    /**
+     * Called on the GL thread; returns an immutable copy safe to cross threads.
+     * @deprecated R06-D (C10): production evidence uses the fuller [captureEvidenceSnapshot]; this
+     * narrower snapshot is retained only for the frozen B09 test contract.
+     */
+    @Deprecated("Use captureEvidenceSnapshot() for production evidence")
     fun captureSnapshot(): HostSnapshot = HostSnapshot(
         sceneConfig = scene3d.sceneConfig(),
         opticalConfig = scene3d.opticalConfig(),
@@ -91,6 +94,58 @@ class WaterGLSurfaceView @JvmOverloads constructor(
         inverseViewProjection = scene3d.camera.inverseViewProjectionArray(),
         diagnostic = renderer3d.diagnosticSnapshot(),
     )
+
+    /**
+     * R06-D (C10): build a FULL immutable evidence snapshot on the GL thread from one coherent
+     * render state. Deep-copies every map/array; the UI/export thread never touches a mutable object.
+     * [capturedPngs] are supplied by the C11 capture controller (real GPU/PixelCopy bytes only).
+     */
+    fun captureEvidenceSnapshot(
+        capturedPngs: Map<String, ByteArray> = emptyMap(),
+        captureManifest: Map<String, Any> = emptyMap(),
+    ): com.yujian.ai.backgrounddemo.telemetry.EvidenceRuntimeSnapshot {
+        val diag = renderer3d.diagnosticSnapshot()
+        return com.yujian.ai.backgrounddemo.telemetry.EvidenceRuntimeSnapshot(
+            contextGeneration = renderer3d.contextGeneration,
+            surfaceGeneration = surfaceGeneration,
+            frameId = frameCount,
+            timestampNanos = System.nanoTime(),
+            actualRenderer = diag.actualRendererPath,
+            readyStage = diag.readyStage,
+            outputEvidenceLevel = diag.outputEvidenceLevel,
+            effectiveParameters = renderer3d.effectiveQualityParams.toMap(),
+            seed = scene3d.sceneSeed,
+            waveSeedPhase = scene3d.waveSeedPhase,
+            sceneConfig = scene3d.sceneConfig(),
+            opticalConfig = scene3d.opticalConfig(),
+            cameraMatrices = mapOf(
+                "view" to scene3d.camera.viewArray().copyOf(),
+                "projection" to scene3d.camera.projectionArray().copyOf(),
+                "view_projection" to scene3d.camera.viewProjectionArray().copyOf(),
+                "inverse_view_projection" to scene3d.camera.inverseViewProjectionArray().copyOf(),
+            ),
+            diagnostic = diag,
+            profilerSnapshot = renderer3d.profiler.snapshot(),
+            qualityLabel = renderer3d.quality.current.label,
+            qualityTransitions = renderer3d.quality.transitions().map { "${it.from.label}->${it.to.label}:${it.reason}" },
+            gpuCapabilities = diag.gpuCapabilities.toMap(),
+            capturedPngs = capturedPngs.mapValues { it.value.copyOf() },
+            captureManifest = captureManifest.toMap(),
+        )
+    }
+
+    /** Queue a full snapshot capture onto the GL thread, then deliver it on [callback] (background). */
+    fun captureEvidenceAsync(
+        callback: (com.yujian.ai.backgrounddemo.telemetry.EvidenceRuntimeSnapshot) -> Unit,
+    ) {
+        queueEvent {
+            val snap = captureEvidenceSnapshot()
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                callback(snap) // UI thread gets only an immutable snapshot; export uses Dispatchers.IO
+            }
+        }
+    }
+
 
     @Volatile
     var params: WaterSceneParams = WaterSceneParams()
@@ -209,6 +264,7 @@ class WaterGLSurfaceView @JvmOverloads constructor(
 
             val t = scene3d.clock.elapsedSeconds(now, true)
             renderer3d.render(t, sizeW, sizeH)
+            frameCount++
 
             // C06 Q7: real quality tier requested safety degradation to V1. Surface it to the UI
             // through the typed event protocol; stop drawing this invalid V2 frame onward.
@@ -250,6 +306,7 @@ class WaterGLSurfaceView @JvmOverloads constructor(
     }
 
     @Volatile private var surfaceGeneration: Int = 0
+    @Volatile private var frameCount: Long = 0L
 
     companion object {
         const val WATCHDOG_TIMEOUT_MS = 2000L
