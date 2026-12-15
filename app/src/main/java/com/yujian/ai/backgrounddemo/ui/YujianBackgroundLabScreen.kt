@@ -138,6 +138,7 @@ fun YujianBackgroundLabScreen(
                 ),
                 paused = !state.activeParameters.motionEnabled,
                 seedEpoch = state.v2SeedEpoch,
+                resetEpoch = state.resetEpoch,
                 onReadyEvent = { event -> viewModel.onV2LifecycleEvent(event) },
                 onReady = { ready, detail -> viewModel.onV2Ready(ready, detail) },
                 onFrameStats = { cpu, first -> viewModel.onV2FrameStats(cpu, first) },

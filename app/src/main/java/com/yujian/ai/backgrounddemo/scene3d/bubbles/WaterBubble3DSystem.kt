@@ -33,8 +33,11 @@ data class WaterBubble3D(
 
 class WaterBubble3DSystem(
     val maxCapacity: Int = 48,
-    val seed: Long = 0x4255424233444C44L, // "BUBB3DLD"
+    seed: Long = 0x4255424233444C44L, // "BUBB3DLD"
 ) {
+    /** C09: seed is real mutable state — a random seed actually redistributes bubbles. */
+    @Volatile var seed: Long = seed
+        private set
     private val bubbles = MutableList(maxCapacity) { index ->
         WaterBubble3D(
             id = index,
@@ -60,6 +63,18 @@ class WaterBubble3DSystem(
             val b = bubbles[i]
             if (i < targetCount) spawn(b, rng, stagger = i.toFloat() / targetCount.coerceAtLeast(1)) else b.active = false
         }
+    }
+
+    /**
+     * C09: adopt a new scene seed and truly re-distribute every bubble. epoch 0 restores the frozen
+     * default seed (deterministic reproducibility); other epochs derive a distinct distribution.
+     */
+    fun reseed(sceneSeed: Long, target: Int) {
+        seed = sceneSeed xor 0x4255424233444C44L
+        // Each bubble's `seed` is immutable identity; re-spawning with a seed-derived RNG already
+        // changes position/radius/lifetime/optics (the visible distribution). The wobble micro-phase
+        // still uses each bubble's stable seed + the new global scene seed via update().
+        reset(target)
     }
 
     private fun spawn(b: WaterBubble3D, rng: Random, stagger: Float) {

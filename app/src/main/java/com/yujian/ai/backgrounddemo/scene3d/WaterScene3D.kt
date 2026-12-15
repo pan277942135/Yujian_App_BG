@@ -80,8 +80,13 @@ class WaterScene3D(
     fun reseed(sceneSeedForEpoch: Int) {
         sceneSeed = if (sceneSeedForEpoch == 0) seed
         else seed xor (sceneSeedForEpoch.toLong() * 2_654_435_761L) // 0x9E3779B1 (32-bit golden ratio)
+        // Mix ALL seed bits (xorshift) so adjacent epochs never collide on a sparse bit slice.
+        var h = sceneSeed
+        h = h xor (h ushr 33)
+        h = h * 2_654_435_761L
+        h = h xor (h ushr 28)
         waveSeedPhase = if (sceneSeedForEpoch == 0) 0f
-        else ((sceneSeed ushr 33) and 0xFFFFL).toFloat() / 65535f * (2f * Math.PI.toFloat())
+        else ((h and 0xFFFF_FFFFL).toFloat() / 4_294_967_296f) * (2f * Math.PI.toFloat())
         clock.reset()
         camera.setDebugPose(0f, 0f)
     }

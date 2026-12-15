@@ -1,0 +1,72 @@
+{
+  "task_id": "WATER_WORLD_BACKGROUND_3D_V2_ROUND06_FINAL_CLOSURE",
+  "stage": "R06-C",
+  "environment": {
+    "gpu": false,
+    "android_emulator": false,
+    "kvm": false,
+    "adb": false,
+    "can_run_instrumentation": false,
+    "verdict": "GPU_RUNTIME_VERIFICATION_PENDING"
+  },
+  "gpu_timing": {
+    "status": "GPU_TIMING_UNAVAILABLE",
+    "reason": "Android public Java GLES30 exposes only 32-bit glGetQueryObjectuiv; EXT_disjoint_timer_query returns a 64-bit ns result. Reading low 32 bits is unsafe, so GpuTimer stays disabled unless a 64-bit reader is reflectively available. No CPU time is ever recorded as GPU time.",
+    "extension_advertised_on_device": true,
+    "extension_callable_via_java_api": false,
+    "never_substituted_with_cpu": true
+  },
+  "performance_stages_tracked_separately": [
+    "ui_frame_interval",
+    "renderer_loop_interval",
+    "cpu_scene_update",
+    "cpu_submission_pass",
+    "cpu_submission_frame",
+    "gpu_execution",
+    "swap_output",
+    "display_present"
+  ],
+  "empty_sample_semantics": {
+    "status": "NOT_CAPTURED",
+    "sample_count": 0,
+    "p95_ms": null,
+    "no_zero_ms_fake": true
+  },
+  "quality": {
+    "controller": "WaterQualityController kept (Q0-Q7)",
+    "user_params_respected_when_auto_off": true,
+    "effective_formula": "min(user_request, tier_cap); Q0 passes user values unchanged",
+    "no_sample_not_excellent": true,
+    "control_signal": "renderer_loop_interval (honestly labeled; NOT display present)",
+    "q7": "real safety fallback to V1 surfaced via typed lifecycle event"
+  },
+  "seed_reset": {
+    "seed_ownership": "WaterScene3D.sceneSeed + waveSeedPhase (xorshift-mixed, per-epoch distinct)",
+    "bubble_reseed": "WaterBubble3DSystem.reseed redistributes via seed-derived RNG",
+    "fixed_seed_reproducible": true,
+    "random_seed_changes_waves_and_bubbles": true,
+    "reset_scope": "clock, camera pose, wave field, optics defaults, bubbles, debug mode, quality, perf window",
+    "no_egl_rebuild_on_reset": true,
+    "pause_stops_scene_time": true
+  },
+  "context_generation": {
+    "increment_on_init": true,
+    "gpu_handles_tagged": true,
+    "old_context_query_invalidated": true,
+    "release_queued_on_gl_thread": true
+  },
+  "targets_preserved": {
+    "target_fps": 60,
+    "steady_present_p95_ms": 16.67,
+    "steady_present_p99_ms": 25,
+    "jank_ratio": 0.01,
+    "long_frames_over_50ms_ratio": 0.001,
+    "background_gpu_p95_ms": 5,
+    "background_cpu_submit_p95_ms": 2,
+    "incremental_memory_mib": 64,
+    "renderer_init_p95_ms": 1000,
+    "continuous_run_minutes": 10,
+    "tab_switches": 30
+  },
+  "note": "114ms resource-init from HUAWEI evidence is NOT interpreted as a valid first-frame timing. Old AGSL 85 FPS is NOT V2 performance."
+}

@@ -142,6 +142,8 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
 
     /** B08: profiler & quality are owned by the renderer, sampled from the real GL render path. */
     val profiler = WaterFrameProfiler()
+    /** C04: real async GPU query wrapper; only real query results reach profiler.gpu_execution. */
+    private val gpuTimer = com.yujian.ai.backgrounddemo.scene3d.telemetry.GpuTimer(profiler)
     val quality = WaterQualityController()
     var autoQualityEnabled: Boolean = false
 
@@ -211,7 +213,13 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         GLES30.glDepthFunc(GLES30.GL_LESS)
         GLES30.glClearColor(0.34f, 0.83f, 0.94f, 1f)
         cachedGpuCapabilities = res.gpuCapabilities() // B13: real glGetString on the GL thread
-        profiler.detectGpuTiming()
+        // C04: extension advertised != callable. GpuTimer tries a real query; only on success do we
+        // mark GPU timing available. Otherwise gpu_execution stays GPU_TIMING_UNAVAILABLE.
+        val extAdvertised = cachedGpuCapabilities["timer_query_extension"] == true
+        profiler.detectGpuTiming(extAdvertised, false)
+        gpuTimer.onContextLost() // invalidate any query from the previous generation
+        gpuTimer.initIfCapable(contextGeneration)
+        if (gpuTimer.isCallable()) profiler.markGpuQueryCallable()
         initializedAtMs = (System.nanoTime() - t0) / 1_000_000L
         // R06-A/C: sample the REAL GL error at this diagnostic point, not a stale cache.
         lastSampledGlError = GLES30.glGetError()
@@ -304,17 +312,42 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
             setupVolumetricFbo(width, height)
         }
 
-        // B08: quality controller evaluates the previous window's p95 present time, applies real params.
-        val qp = quality.effectiveParams()
-        if (autoQualityEnabled) {
-            val p95 = profiler.currentPresentP95Ms()
-            val budget = (WaterFrameProfiler.TARGETS["steady_present_p95_ms"] as Number).toFloat()
+        // C06: quality evaluates EVERY frame. auto=false forces back to Q0 (which must fully respect
+        // the user's parameters); auto=true drives real degradation from the honest renderer-loop p95.
+        val p95 = profiler.currentPresentP95Ms()
+        val budget = (WaterFrameProfiler.TARGETS["steady_present_p95_ms"] as Number).toFloat()
+        val hasSamples = profiler.displayPresentP95Ms() != null || p95 > 0f
+        if (autoQualityEnabled && hasSamples) {
             quality.evaluate(p95, budget, true, System.nanoTime())
+        } else {
+            // No valid sample -> never treat 0ms as "excellent"; also honor auto-disabled -> Q0.
+            quality.evaluate(if (hasSamples) p95 else budget, budget, false, System.nanoTime())
         }
-        volumetricSteps = qp.volumetricSteps
-        effectiveDetailNormal = qp.detailNormal
-        // User-requested density (scene.bubbleDensity) is capped by the effective quality tier (B08/B12).
-        effectiveBubbleCount = minOf(scene.bubbleDensity.toInt(), qp.bubbleCount)
+        val qp = quality.effectiveParams()
+
+        // C06 "effective = user request capped by tier": when tier Q0 the user's values pass through
+        // unchanged (fixes "auto off still overrides qp.volumetricSteps/detailNormal"). Higher tiers
+        // only LOWER cost — never raise a user value.
+        val userSteps = scene.volumetricSteps.coerceIn(2, 32)
+        val userDetail = scene.detailNormalStrength.coerceIn(0f, 1f)
+        val userBubbles = scene.bubbleDensity.toInt().coerceAtLeast(0)
+        volumetricSteps = if (qp.useV1Fallback) 4 else minOf(userSteps, qp.volumetricSteps)
+        effectiveDetailNormal = minOf(userDetail, qp.detailNormal)
+        effectiveBubbleCount = minOf(userBubbles, qp.bubbleCount)
+        effectiveQualityParams = mapOf(
+            "tier" to quality.current.label,
+            "user_volumetric_steps" to userSteps,
+            "effective_volumetric_steps" to volumetricSteps,
+            "user_detail_normal" to userDetail,
+            "effective_detail_normal" to effectiveDetailNormal,
+            "user_bubble_count" to userBubbles,
+            "effective_bubble_count" to effectiveBubbleCount,
+            "volume_fbo_scale" to qp.volumetricScale,
+            "surface_grid" to qp.surfaceGrid,
+            "floor_grid" to qp.floorGrid,
+            "use_v1_fallback" to qp.useV1Fallback,
+        )
+        if (qp.useV1Fallback) requestV1Fallback = true // Q7: real safety degradation, surfaced to UI
 
         val updateStart = System.nanoTime()
         scene.updateScene(timeSeconds, width.toFloat() / height.coerceAtLeast(1))
@@ -336,14 +369,14 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         }
         val floorDrawStart = System.nanoTime()
         floorGpu?.let { drawFloor(it, floorProgram, timeSeconds, neutralBase = FLOOR_COLOR) }
-        profiler.onCpuSubmit((System.nanoTime() - floorDrawStart) / 1_000_000f)
+        profiler.onCpuSubmitPass((System.nanoTime() - floorDrawStart) / 1_000_000f)
         passOrder.add("P03_FLOOR_WORLD_CAUSTICS")
 
         val useOptics = opticsEnabled && debugMode !in (DEBUG_2D + DebugMode.CAUSTICS_ONLY)
         val surfaceProgram = if (useOptics) surfaceOpticsProgram else neutralProgram
         val surfaceDrawStart = System.nanoTime()
         surfaceGpu?.let { drawSurface(it, surfaceProgram, timeSeconds, useOptics = useOptics, neutralBase = SURFACE_COLOR) }
-        profiler.onCpuSubmit((System.nanoTime() - surfaceDrawStart) / 1_000_000f)
+        profiler.onCpuSubmitPass((System.nanoTime() - surfaceDrawStart) / 1_000_000f)
         passOrder.add("P03B_SURFACE_OPTICS")
 
         // ---- C07: transparent bubbles are drawn INTO the shared Scene FBO so they depth-test
@@ -373,7 +406,7 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         if (debugMode == DebugMode.CAUSTICS_ONLY) passOrder.add("PASS_PREVIEW_CAUSTICS_ONLY")
 
         lastCpuSubmitMs = (System.nanoTime() - cpuStart) / 1_000_000f
-        profiler.onCpuSubmit(lastCpuSubmitMs)
+        profiler.onCpuSubmitFrame(lastCpuSubmitMs)
         // R06-A: sample the REAL GL error at the end of the first frame (not a stale cache).
         lastSampledGlError = GLES30.glGetError()
         if (readyStage == ReadyStage.FRAMEBUFFERS_READY) {
@@ -444,6 +477,19 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
     private var volumetricSteps: Int = 8
     private var effectiveDetailNormal: Float = 0.55f
     private var effectiveBubbleCount: Int = 40
+
+    /** C06: actual effective parameters applied this frame (user request capped by tier). */
+    @Volatile var effectiveQualityParams: Map<String, Any> = emptyMap()
+        private set
+    /** C06 Q7: set when the real quality tier requests safety degradation to V1. */
+    @Volatile var requestV1Fallback: Boolean = false
+        private set
+    /** C06: consumed by the host after reading, so a one-shot fallback is not repeated. */
+    fun consumeV1FallbackRequest(): Boolean {
+        val v = requestV1Fallback
+        requestV1Fallback = false
+        return v
+    }
 
     private val DEBUG_2D = setOf(DebugMode.DEPTH, DebugMode.NORMAL, DebugMode.WIREFRAME)
 
@@ -657,10 +703,13 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         set1f(p, "uFar", scene.camera.config.far)
         set1f(p, "uFloorBaseY", scene.floor.baseHeight) // C08 §10.1 water-slab bottom
         bindWaveField(p, t)
+        // C04: the old `val gpuStart = System.nanoTime(); onGpuPass(now - gpuStart)` recorded CPU
+        // submission time as GPU time — removed. Only a real EXT_disjoint_timer_query result via
+        // profiler.gpuTimer may call onGpuPass; otherwise gpu_pass stays GPU_TIMING_UNAVAILABLE.
+        gpuTimer.beginIfAvailable()
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
-        val gpuStart = System.nanoTime()
-        // GPU timing: only real query results may be recorded (no CPU/glFinish substitution).
-        if (profiler.gpuTimingAvailable) profiler.onGpuPass((System.nanoTime() - gpuStart) / 1_000_000f)
+        gpuTimer.endIfAvailable()
+        gpuTimer.pollInto(profiler)
 
         // Pass B: depth-aware composite (real full-res depth guides the upsample weights).
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
@@ -845,6 +894,7 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         outputEvidenceLevel = OutputEvidenceLevel.NONE
         allProgramsLinked = false
         blockingInitError = false
+        gpuTimer.close()
         res.releaseAll()
         locCache.clear()
     }
@@ -853,6 +903,30 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
     fun degradeToFailed(reason: String) {
         blockingInitError = true
         failInit(reason)
+    }
+
+    /**
+     * R06-C (C09): apply a real seed on the GL thread — waves/phase (via scene.reseed), bubbles
+     * distribution, and reset the performance window. Called only when seedEpoch actually changes.
+     */
+    fun applyReseed(epoch: Int) {
+        scene.reseed(epoch)
+        bubbles.reseed(scene.sceneSeed, effectiveBubbleCount.coerceAtLeast(1))
+        profiler.resetWindow()
+    }
+
+    /** R06-C (C09): full Reset — scene defaults, bubbles, quality, debug, perf window; NO EGL rebuild. */
+    fun applyReset() {
+        scene.resetToDefaults()
+        bubbles.reset(scene.bubbleDensity.toInt().coerceAtLeast(1))
+        quality.reset()
+        autoQualityEnabled = false
+        debugMode = DebugMode.NEUTRAL
+        volumetricEnabled = true
+        bubblesEnabled = true
+        volumetricScale = 0.5f
+        profiler.resetWindow()
+        effectiveQualityParams = emptyMap()
     }
 
     companion object {

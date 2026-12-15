@@ -99,6 +99,10 @@ class WaterGLSurfaceView @JvmOverloads constructor(
     @Volatile
     var seedEpoch: Int = 0
 
+    /** C09: reset epoch change triggers a full scene/quality/perf reset WITHOUT EGL rebuild. */
+    @Volatile
+    var resetEpoch: Int = 0
+
     /** R06-A C05: typed event callback replaces the ambiguous (Boolean, String) ready callback. */
     var onReadyEvent: ((V2ReadyEvent) -> Unit)? = null
     /** Legacy bridge retained for existing callers; derived from typed events, not an init gate. */
@@ -147,6 +151,7 @@ class WaterGLSurfaceView @JvmOverloads constructor(
         var sizeH = 0
 
         private var lastSeedEpoch = -1
+        private var lastResetEpoch = -1
         private var lastPresentNanos = 0L
         private var lastVerifiedAttempt = -1
 
@@ -187,15 +192,31 @@ class WaterGLSurfaceView @JvmOverloads constructor(
             if (!renderer3d.canRender) return
             val now = System.nanoTime()
             profiler.onUiFrame(now)
+            // C05: renderer-loop interval is measured separately and NEVER labeled display present.
+            profiler.onRendererLoop(now)
 
-            // B12/C09: seed epoch actually reseeds the V2 scene on the GL thread.
+            // C09: full Reset first (no EGL rebuild), then seed reseed if also changed.
+            if (lastResetEpoch != resetEpoch) {
+                lastResetEpoch = resetEpoch
+                renderer3d.applyReset()
+                lastSeedEpoch = seedEpoch // reset already reseeded to default
+            }
+            // B12/C09: seed epoch truly reseeds waves + bubbles + perf window on the GL thread.
             if (lastSeedEpoch != seedEpoch) {
                 lastSeedEpoch = seedEpoch
-                scene3d.reseed(sceneSeedForEpoch = seedEpoch)
+                renderer3d.applyReseed(seedEpoch)
             }
 
             val t = scene3d.clock.elapsedSeconds(now, true)
             renderer3d.render(t, sizeW, sizeH)
+
+            // C06 Q7: real quality tier requested safety degradation to V1. Surface it to the UI
+            // through the typed event protocol; stop drawing this invalid V2 frame onward.
+            if (renderer3d.consumeV1FallbackRequest()) {
+                emitEvent(V2LifecycleEvent.FAILED, "QUALITY_TIER_Q7_SAFETY_FALLBACK_TO_V1")
+                onReady?.invoke(false, "Q7 safety fallback to V1")
+                return
+            }
 
             if (renderer3d.firstFrameSubmitted && !renderer3d.firstFrameOutputVerified) {
                 emitEvent(V2LifecycleEvent.FIRST_FRAME_SUBMITTED, "draw submitted; awaiting surface-output verification")
@@ -219,10 +240,9 @@ class WaterGLSurfaceView @JvmOverloads constructor(
                 }
             }
 
-            if (renderer3d.rendererReady && lastPresentNanos != 0L) {
-                // NOTE: this is Renderer Loop Interval, NOT display present timing (C05 fix in R06-C).
-                profiler.onPresentComplete((now - lastPresentNanos) / 1_000_000f)
-            }
+            // C05: the old code named (now - lastPresentNanos) "present timing" — it is only the
+            // interval between two onDrawFrame starts, already recorded via onRendererLoop(). True
+            // display_present requires a real compositor signal and stays NOT_CAPTURED otherwise.
             lastPresentNanos = now
             onQuality?.invoke(renderer3d.quality.current.label)
             onFrameStats?.invoke(renderer3d.lastCpuSubmitMs, renderer3d.firstValidFrameDrawn)
@@ -337,6 +357,7 @@ fun WaterBackground3DHost(
     paused: Boolean = false,
     frozenTimeSeconds: Float? = null,
     seedEpoch: Int = 0,
+    resetEpoch: Int = 0,
     outputVerified: Boolean = false,
     onReadyEvent: ((V2ReadyEvent) -> Unit)? = null,
     onReady: ((Boolean, String) -> Unit)? = null,
@@ -373,6 +394,7 @@ fun WaterBackground3DHost(
             view.onFrameStats = onFrameStats
             view.onQuality = onQuality
             view.seedEpoch = seedEpoch
+            view.resetEpoch = resetEpoch
             view.installPixelCopyVerifier()
             view.setOutputVisible(outputVerified)
             view.setSceneTimeFreeze(frozenTimeSeconds)
