@@ -198,13 +198,15 @@ vec3 transmittance(vec3 d){
     return exp(-sigmaT*max(d,vec3(0.0)));
 }
 
+// C03: ONE direction contract everywhere — V = surface->camera, I = -V, N faces the incident
+// medium (camera/water side), hence dot(N,I)<=0 and the positive-incidence cosine is -dot(N,I).
 // GLSL-standard refract with explicit k<0 TIR signal via out parameter.
 vec3 refractTIR(vec3 I, vec3 N, float eta, out bool tir){
-    float cosI=dot(N,I);                       // N faces incident side (toward water/camera)
+    float cosI=-dot(N,I);                      // C03: positive cosine (was wrongly dot(N,I))
     float k=1.0-eta*eta*(1.0-cosI*cosI);
-    if(k<0.0){ tir=true; return vec3(0.0); }
+    if(k<0.0){ tir=true; return vec3(0.0); }   // TIR: reflectionWeight=1, transmissionWeight=0
     tir=false;
-    return eta*I+(eta*cosI-sqrt(k))*N;
+    return eta*I+(eta*cosI-sqrt(k))*N;         // == GLSL refract(I,N,eta) for N facing incidence
 }
 
 void main(){
@@ -217,7 +219,7 @@ void main(){
     if(dot(N,V)<0.0) N=-N;
 
     vec3 I=-V;                                         // view incidence traveling toward surface
-    float cosI=clamp(dot(N,I),0.0,1.0);
+    float cosI=clamp(-dot(N,I),0.0,1.0);               // C03: positive cosine; normal-incidence ~2% not ~100%
 
     // UNDERWATER VIEW path: water -> air, eta = n_water/n_air = 1.333.
     float etaWaterToAir=IOR_WATER/IOR_AIR;
@@ -359,7 +361,8 @@ uniform vec3 uSigmaA;
 uniform vec3 uSigmaS;
 uniform float uNear;
 uniform float uFar;
-uniform float uWaveBaseY;
+uniform float uWaveBaseY;    // water surface slab top (C08)
+uniform float uFloorBaseY;   // water floor slab bottom (C08 §10.1)
 out vec4 fragColor;
 
 // Shared wave-field ingress (R05-B05): same wave directions/lengths as the surface displacement.
@@ -412,10 +415,26 @@ void main(){
 
     float depthSample=texture(uSceneDepth,vUv).r;
     vec3 hitWorld=reconstructWorld(vUv,depthSample);
-    float rayDistance=length(hitWorld-uCameraPos);
-    // Background pixels (depth==1) use a finite water integration bound, not far plane blindly.
-    float tMax = depthSample>=0.9999 ? min(rayDistance, 30.0) : min(rayDistance, 30.0);
-    float tMin=0.1;
+    float rayDistance=length(hitWorld-uCameraPos);   // real camera->geometry distance via inverse VP
+
+    // C08 §10.1: intersect the view ray with the actual water slab [uFloorBaseY, uWaveBaseY].
+    // tEnter/tExit bound the segment where the ray is INSIDE the water; off-axis perspective rays
+    // are handled because this is solved in world space, not from screen-Z.
+    float tEnter=0.0;
+    float tExit=1e9;
+    if(abs(rayDir.y)>1e-4){
+        float tSlabTop=(uWaveBaseY-uCameraPos.y)/rayDir.y;
+        float tSlabBot=(uFloorBaseY-uCameraPos.y)/rayDir.y;
+        tEnter=max(0.0, min(tSlabTop,tSlabBot));
+        tExit=min(tExit, max(tSlabTop,tSlabBot));
+    } else if(uCameraPos.y<uFloorBaseY || uCameraPos.y>uWaveBaseY){
+        // Ray parallel to the slab but outside it: no water to integrate.
+        tEnter=1.0; tExit=0.0;
+    }
+    // Geometry stops the ray; background (depth==1) integrates to the water-slab exit or a finite cap.
+    float tGeom = depthSample>=0.9999 ? 30.0 : rayDistance;
+    float tMin=max(0.1, tEnter);
+    float tMax=min(min(tExit, tGeom), 30.0);
     if(tMax<=tMin){ fragColor=vec4(0.0); return; }
 
     float jitter=0.5; // deterministic center sample — no per-frame random flicker
@@ -448,20 +467,29 @@ in vec2 vUv;
 uniform sampler2D uTexture;      // low-res volumetric scatter
 uniform sampler2D uSceneDepth;   // full-res real scene depth
 uniform float uIntensity;
-uniform float uTexel;            // low-res texel size for neighborhood taps
+uniform vec2 uTexelSize;         // C08 §10.3: INDEPENDENT low-res texel size (x and y)
+uniform float uNear;
+uniform float uFar;
 out vec4 fragColor;
-float linearZ(float d){ return d>=0.9999 ? 1.0 : d; }
+// C08 §10.3: true perspective-linear depth in WORLD units, not a raw non-linear sample.
+float linearDepth(float d){
+    if(d>=0.9999) return uFar;                 // background: far plane distance
+    float z=d*2.0-1.0;                         // window depth -> NDC
+    return (2.0*uNear*uFar)/(uFar+uNear - z*(uFar-uNear));
+}
 void main(){
-    vec2 ts=vec2(uTexel);
+    vec2 ts=uTexelSize;
     vec3 c0=texture(uTexture,vUv).rgb;
-    float dCenter=linearZ(texture(uSceneDepth,vUv).r);
-    // Four neighborhood taps; weight by depth similarity to the full-res center (edge-aware).
+    float dCenter=linearDepth(texture(uSceneDepth,vUv).r);
+    // Four neighborhood taps; depth-difference weight uses LINEAR world distance so edge-aware
+    // weights are consistent across the whole frustum (no fixed-exponential on nonlinear depth).
     vec3 acc=c0; float wsum=1.0;
     vec2 offs[4]; offs[0]=vec2(ts.x,0.0); offs[1]=vec2(-ts.x,0.0); offs[2]=vec2(0.0,ts.y); offs[3]=vec2(0.0,-ts.y);
     for(int i=0;i<4;i++){
-        float d=linearZ(texture(uSceneDepth, clamp(vUv+offs[i],0.0,1.0)).r);
-        float w=exp(-abs(d-dCenter)*40.0);       // depth-difference weight
-        vec3 c=texture(uTexture, clamp(vUv+offs[i],0.0,1.0)).rgb;
+        vec2 uv=clamp(vUv+offs[i],0.0,1.0);
+        float d=linearDepth(texture(uSceneDepth,uv).r);
+        float w=exp(-abs(d-dCenter)*0.35);     // world-unit depth difference (meters)
+        vec3 c=texture(uTexture, uv).rgb;
         acc+=c*w; wsum+=w;
     }
     vec3 c=acc/wsum;

@@ -1,0 +1,59 @@
+{
+  "task_id": "WATER_WORLD_BACKGROUND_3D_V2_ROUND06_FINAL_CLOSURE",
+  "stage": "R06-B / C02",
+  "contract_policy": "Required uniform resolving to GL location -1 blocks the program; -1 is NOT blanket-labeled optional/optimized-out. vecN uploads keep count=1.",
+  "programs": [
+    {
+      "name": "NEUTRAL (SURFACE_VERTEX + DEPTH_FRAGMENT)",
+      "required": ["uViewProj", "uModel", "uTime", "uDeform", "uWaveMeta", "uBaseColor", "uNear", "uFar"],
+      "optional": ["uWaveDir0-3", "uWaveSpeedScale", "uWaveSeedPhase", "uWaveBaseY", "uDebugMode"],
+      "uWaveMeta_mapping": "vec4(uWaveSpeedScale, sceneTime, waveSeedPhase, waveBaseY) -> x=speed y=time z=seed w=baseHeight",
+      "uModel_mapping": "IDENTITY (floor VBO holds world positions)",
+      "status": "BOUND"
+    },
+    {
+      "name": "SURFACE_OPTICS",
+      "required": ["uViewProj", "uModel", "uWaveMeta", "uCameraPos", "uLightDir", "uSigmaA", "uSigmaS", "uClarity"],
+      "uModel_mapping": "IDENTITY bound (C02; Gerstner path ignores pos but uniform must be valid)",
+      "uWaveMeta_mapping": "same shared vec4 as NEUTRAL",
+      "status": "BOUND"
+    },
+    {
+      "name": "WORLD_CAUSTICS (floor optical path)",
+      "required": ["uViewProj", "uModel", "uDeform", "uLightDir", "uSigmaA", "uSigmaS", "uClarity", "uWaveBaseY"],
+      "uModel_mapping": "IDENTITY — FIXED: was unbound -> floor collapsed to a point in world-caustics path",
+      "status": "BOUND"
+    },
+    {
+      "name": "WIREFRAME",
+      "required": ["uViewProj", "uModel", "uDeform", "uWaveMeta"],
+      "geometry": "surface wireVao with uDeform=1 (real Gerstner); floor wireVao with uDeform=0 (real static terrain); shared uModel/wave field",
+      "status": "BOUND"
+    },
+    {
+      "name": "VOLUMETRIC",
+      "required": ["uSceneDepth", "uInvViewProj", "uCameraPos", "uLightDir", "uSteps", "uSigmaA", "uSigmaS", "uNear", "uFar", "uWaveBaseY", "uFloorBaseY"],
+      "uFloorBaseY_mapping": "scene.floor.baseHeight (water slab bottom, C08 §10.1)",
+      "status": "BOUND"
+    },
+    {
+      "name": "COMPOSITE",
+      "required": ["uTexture", "uSceneDepth", "uIntensity", "uTexelSize", "uNear", "uFar"],
+      "uTexelSize_mapping": "vec2(1/volW, 1/volH) — FIXED: was scalar from width only",
+      "status": "BOUND"
+    },
+    {
+      "name": "BUBBLES",
+      "required": ["uViewProj", "uCameraRight", "uCameraUp", "uLightDir"],
+      "status": "BOUND"
+    }
+  ],
+  "critical_fixes": [
+    "C02 §07.2 uWaveMeta vec4 uploaded with real time/seed/base — was never bound (surface collapsed)",
+    "C02 §07.1 floor uModel bound on caustics path — was unbound (floor collapsed to point)",
+    "C02 §07.3 per-program required-uniform contract with blocking on missing",
+    "C02 §07.4 wireframe real dynamic/static geometry with valid uModel"
+  ],
+  "vec3_count_contract": "glUniform3fv(loc, 1, v, 0) — preserved",
+  "gpu_runtime": "GPU_RUNTIME_VERIFICATION_PENDING (real glGetUniformLocation/-1 behavior needs device)"
+}

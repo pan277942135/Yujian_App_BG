@@ -1,0 +1,78 @@
+{
+  "task_id": "WATER_WORLD_BACKGROUND_3D_V2_ROUND06_FINAL_CLOSURE",
+  "stage": "R06-B / C07",
+  "graph_id": "SHARED_SCENE_DEPTH_FINAL_FBO",
+  "policy": [
+    "transparent bubbles use the real scene depth (no color proxy)",
+    "volumetric light cannot penetrate floor/surface — geometry stops the ray",
+    "no full-scene re-render to hide depth-transfer problems",
+    "no sampling from a texture currently attached as write attachment (no feedback loop)",
+    "FBO size/format/depth/viewport/blend validated; final present path explicit"
+  ],
+  "passes": [
+    {
+      "id": "P01",
+      "name": "SCENE_UPDATE",
+      "writes": [],
+      "note": "camera aspect/pose, wave field, bubbles from unified scene clock"
+    },
+    {
+      "id": "P02",
+      "name": "UNIFORMS",
+      "note": "per-program uniform contract validated; uWaveMeta/uModel bound"
+    },
+    {
+      "id": "P03",
+      "name": "FLOOR_WORLD_CAUSTICS",
+      "target": "Scene FBO (RGBA8 color + DEPTH_COMPONENT24 texture)",
+      "writes": ["scene_color", "scene_depth"],
+      "uModel": "IDENTITY",
+      "uDeform": 0
+    },
+    {
+      "id": "P03B",
+      "name": "SURFACE_OPTICS",
+      "target": "Scene FBO",
+      "writes": ["scene_color", "scene_depth"],
+      "uDeform": 1,
+      "optics": "Fresnel/Snell/TIR (corrected cosI), Beer-Lambert medium"
+    },
+    {
+      "id": "P05",
+      "name": "BUBBLES_INSTANCED_SCENE_DEPTH",
+      "target": "Scene FBO (SAME depth texture)",
+      "depth_test": "GL_LESS ON, depthMask OFF",
+      "note": "FIXED: was drawn on default framebuffer with no scene depth -> no occlusion"
+    },
+    {
+      "id": "P04",
+      "name": "PRESENT_BLIT",
+      "from": "Scene FBO color (floor+surface+correctly-occluded bubbles)",
+      "to": "default framebuffer",
+      "filter": "GL_NEAREST"
+    },
+    {
+      "id": "P08",
+      "name": "VOLUMETRIC_LOWRES",
+      "target": "low-res volume FBO",
+      "reads": ["scene_depth"],
+      "integration": "LightRadiance * SigmaS * Phase * LightTransmittance * ViewTransmittance * StepLength",
+      "ray_interval": "intersection with water slab [floorY, surfaceY] clipped by reconstructed geometry distance"
+    },
+    {
+      "id": "P09",
+      "name": "DEPTH_AWARE_UPSAMPLE",
+      "target": "default framebuffer (additive)",
+      "reads": ["low-res scatter", "scene_depth"],
+      "weights": "exp(-abs(linearWorldDepth - linearWorldDepthCenter) * 0.35)",
+      "texel": "vec2(1/volW, 1/volH)"
+    },
+    {
+      "id": "P07",
+      "name": "FINAL_OUTPUT",
+      "note": "eglSwapBuffers by GLSurfaceView after onDrawFrame returns; readback/present are distinct evidence levels"
+    }
+  ],
+  "feedback_loop_check": "scene_depth is read in P08/P09 only after P03/P03B/P05 wrote it; volume FBO color is not simultaneously a write attachment when sampled",
+  "gpu_runtime": "GPU_RUNTIME_VERIFICATION_PENDING (actual occlusion/GL feedback status needs device)"
+}

@@ -191,6 +191,15 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
             return
         }
         allProgramsLinked = true
+        // C02 §07.3: validate each linked program's REQUIRED uniforms against real GL locations.
+        // A missing/wrong-typed required uniform blocks that program from entering production draw.
+        val contractOk = validateUniformContracts()
+        if (!contractOk) {
+            blockingInitError = true
+            failInit("REQUIRED_UNIFORM_BINDING_CONTRACT_FAILED")
+            res.releaseAll()
+            return
+        }
         readyStage = ReadyStage.SHADERS_READY
 
         surfaceGpu = res.uploadMesh(scene.surface.buildMesh())
@@ -337,8 +346,15 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         profiler.onCpuSubmit((System.nanoTime() - surfaceDrawStart) / 1_000_000f)
         passOrder.add("P03B_SURFACE_OPTICS")
 
-        // ---- Present to default framebuffer ----
-        // R05-B04: blit the fully-shaded scene color instead of re-drawing geometry a second time.
+        // ---- C07: transparent bubbles are drawn INTO the shared Scene FBO so they depth-test
+        // against the REAL scene depth written by floor/surface (never against an empty default
+        // framebuffer depth). This is the recommended "shared Scene Depth Final FBO" graph. ----
+        if (bubblesEnabled && scene.bubblesEnabled && debugMode !in DEBUG_2D) {
+            drawBubbles(timeSeconds, depthFbo?.framebuffer ?: 0)
+        }
+
+        // ---- Present the fully shaded scene color (now including correctly occluded bubbles) ----
+        // R05-B04: blit the shaded scene color instead of re-drawing geometry a second time.
         if (depthFbo != null) {
             GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, depthFbo!!.framebuffer)
             GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, 0)
@@ -347,14 +363,9 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
             passOrder.add("P04_PRESENT_BLIT")
         }
 
-        // ---- Volumetric pass (real depth texture, single-scattering integral) ----
+        // ---- Volumetric pass (real depth texture, single-scattering integral, depth-aware composite) ----
         if (volumetricEnabled && scene.volumetricEnabled && debugMode !in (DEBUG_2D + DebugMode.CAUSTICS_ONLY)) {
             drawVolumetric(timeSeconds, width, height)
-        }
-
-        // ---- 3D bubbles (distance-attenuated, light-coupled, depth-tested) ----
-        if (bubblesEnabled && scene.bubblesEnabled && debugMode !in DEBUG_2D) {
-            drawBubbles(timeSeconds)
         }
 
         if (debugMode == DebugMode.WIREFRAME) drawWireframe(timeSeconds)
@@ -436,12 +447,70 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
 
     private val DEBUG_2D = setOf(DebugMode.DEPTH, DebugMode.NORMAL, DebugMode.WIREFRAME)
 
+    // ---- C02 §07.3: per-program uniform binding contract ----
+    data class UniformContract(
+        val programName: String,
+        val required: List<String>,
+        val optional: List<String> = emptyList(),
+    )
+
+    /** Required uniforms per program. These MUST resolve to a real location; -1 is a blocking error. */
+    private fun uniformContracts(): List<Pair<Int, UniformContract>> = listOf(
+        neutralProgram to UniformContract("NEUTRAL/SURFACE_VERTEX+DEPTH_FRAGMENT",
+            listOf("uViewProj", "uModel", "uTime", "uDeform", "uWaveMeta", "uBaseColor", "uNear", "uFar"),
+            listOf("uWaveDir0", "uWaveDir1", "uWaveDir2", "uWaveDir3", "uWaveSpeedScale", "uWaveSeedPhase", "uWaveBaseY", "uDebugMode")),
+        surfaceOpticsProgram to UniformContract("SURFACE_OPTICS",
+            listOf("uViewProj", "uModel", "uWaveMeta", "uCameraPos", "uLightDir", "uSigmaA", "uSigmaS", "uClarity"),
+            listOf("uTime", "uDeform", "uDebugMode", "uNear", "uFar", "uLightColor", "uLightIntensity", "uDetailNormal",
+                "uFresnelStrength", "uRefractionStrength", "uSpecularStrength", "uWaterTint",
+                "uWaveDir0", "uWaveDir1", "uWaveDir2", "uWaveDir3", "uWaveSpeedScale", "uWaveSeedPhase", "uWaveBaseY")),
+        causticsProgram to UniformContract("WORLD_CAUSTICS",
+            listOf("uViewProj", "uModel", "uDeform", "uLightDir", "uSigmaA", "uSigmaS", "uClarity", "uWaveBaseY"),
+            listOf("uTime", "uDebugMode", "uCausticsStrength", "uCausticsFrequency", "uWaterTint",
+                "uWaveDir0", "uWaveDir1", "uWaveDir2", "uWaveDir3", "uWaveSpeedScale", "uWaveSeedPhase")),
+        wireProgram to UniformContract("WIREFRAME",
+            listOf("uViewProj", "uModel", "uDeform", "uWaveMeta"),
+            listOf("uTime", "uDebugMode", "uWaveDir0", "uWaveDir1", "uWaveDir2", "uWaveDir3",
+                "uWaveSpeedScale", "uWaveSeedPhase", "uWaveBaseY")),
+        volumetricProgram to UniformContract("VOLUMETRIC",
+            listOf("uSceneDepth", "uInvViewProj", "uCameraPos", "uLightDir", "uSteps", "uSigmaA", "uSigmaS", "uNear", "uFar", "uWaveBaseY", "uFloorBaseY"),
+            listOf("uLightColor", "uTime", "uStrength", "uWaveDir0", "uWaveDir1", "uWaveDir2", "uWaveDir3", "uWaveSpeedScale", "uWaveSeedPhase")),
+        compositeProgram to UniformContract("COMPOSITE",
+            listOf("uTexture", "uSceneDepth", "uIntensity", "uTexelSize", "uNear", "uFar"), emptyList()),
+        bubbleProgram to UniformContract("BUBBLES",
+            listOf("uViewProj", "uCameraRight", "uCameraUp", "uLightDir"), emptyList()),
+    )
+
+    /** C02 §07.3: query every required uniform on the real GL program; block on any missing one. */
+    private fun validateUniformContracts(): Boolean {
+        uniformBindingErrors.clear()
+        var ok = true
+        uniformContracts().forEach { (program, contract) ->
+            if (program == 0) {
+                uniformBindingErrors.add("${contract.programName}: program not linked")
+                ok = false
+                return@forEach
+            }
+            contract.required.forEach { name ->
+                val l = GLES30.glGetUniformLocation(program, name)
+                if (l < 0) {
+                    uniformBindingErrors.add("${contract.programName}: REQUIRED uniform '$name' missing")
+                    ok = false
+                }
+            }
+        }
+        return ok
+    }
+
     // ---- Uniform helpers (R05-B02: validation + correct counts) ----
     private fun loc(program: Int, name: String): Int = locCache.getOrPut(program to name) {
         val l = GLES30.glGetUniformLocation(program, name)
-        if (l < 0) uniformBindingErrors.add("uniform '$name' not found (optional/optimized-out)")
+        if (l < 0 && !knownOptional(name)) uniformBindingErrors.add("uniform '$name' not found (not in optional contract)")
         l
     }
+
+    private fun knownOptional(name: String): Boolean =
+        uniformContracts().any { (_, c) -> name in c.optional }
 
     private fun u3f(program: Int, name: String, v: FloatArray) {
         val l = loc(program, name)
@@ -457,16 +526,27 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         if (l >= 0) GLES30.glUniformMatrix4fv(l, 1, false, v, 0)
     }
 
-    /** Shared wave field uniforms (R05-B05): one source of truth on all wave-consuming programs. */
-    private fun bindWaveField(program: Int) {
+    /**
+     * Shared wave field uniforms (R05-B05 / R06-B C02): ONE source of truth on all wave-consuming
+     * programs. CRITICAL (C02 §07.2): the GPU vertex shader's Gerstner displacement reads the vec4
+     * `uWaveMeta` (x=speedScale, y=time, z=seedPhase, w=baseHeight). The old code only uploaded three
+     * separate scalars, so uWaveMeta stayed (0,0,0,0) and the surface collapsed to a flat y=0 plane
+     * with frozen time. We now upload the full vec4 plus the scalar aliases used by the fragment
+     * shaders (caustics/volumetric), keeping CPU and GPU on the identical wave vocabulary.
+     */
+    private fun bindWaveField(program: Int, timeSeconds: Float) {
         for (i in 0..3) {
             val wv = scene.waveVec4(i)
             val l = loc(program, "uWaveDir$i")
             if (l >= 0) GLES30.glUniform4f(l, wv[0], wv[1], wv[2], wv[3])
         }
-        GLES30.glUniform1f(loc(program, "uWaveSpeedScale"), scene.waveSpeedScale)
-        GLES30.glUniform1f(loc(program, "uWaveSeedPhase"), scene.waveSeedPhase)
-        GLES30.glUniform1f(loc(program, "uWaveBaseY"), scene.waveBaseY)
+        // C02: full uWaveMeta vec4 — the actual uniform consumed by GERSTNER_GLSL.
+        val wm = loc(program, "uWaveMeta")
+        if (wm >= 0) GLES30.glUniform4f(wm, scene.waveSpeedScale, timeSeconds, scene.waveSeedPhase, scene.waveBaseY)
+        // Scalar aliases consumed by caustics/volumetric fragment wave-field functions.
+        val ss = loc(program, "uWaveSpeedScale"); if (ss >= 0) GLES30.glUniform1f(ss, scene.waveSpeedScale)
+        val sp = loc(program, "uWaveSeedPhase"); if (sp >= 0) GLES30.glUniform1f(sp, scene.waveSeedPhase)
+        val by = loc(program, "uWaveBaseY"); if (by >= 0) GLES30.glUniform1f(by, scene.waveBaseY)
     }
 
     private fun commonUniforms(program: Int, timeSeconds: Float) {
@@ -476,8 +556,8 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         val dl = loc(program, "uDebugMode"); if (dl >= 0) GLES30.glUniform1i(dl, effectiveDebugCode())
         val nl = loc(program, "uNear"); if (nl >= 0) GLES30.glUniform1f(nl, scene.camera.config.near)
         val fl = loc(program, "uFar"); if (fl >= 0) GLES30.glUniform1f(fl, scene.camera.config.far)
-        // B01/B05: surface geometry/waves come from the scene, never a hardcoded 4.0 in the shader.
-        bindWaveField(program)
+        // B01/B05/C02: surface geometry/waves come from the scene, never a hardcoded 4.0 in the shader.
+        bindWaveField(program, timeSeconds)
     }
 
     private fun neutralUniforms(program: Int, timeSeconds: Float, base: FloatArray, deform: Int) {
@@ -513,6 +593,10 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         val p = causticsProgram
         commonUniforms(p, t)
         val dl = loc(p, "uDeform"); if (dl >= 0) GLES30.glUniform1i(dl, 0) // floor geometry, no surface deform
+        // C02 §07.1: the static floor vertex shader consumes uModel * vec4(aPosition,1). Without a
+        // bound uModel it defaults to all-zero and the entire floor collapses into a point (the
+        // exact world-space caustics path — not only neutral — must upload a valid model matrix).
+        uMat4(p, "uModel", IDENTITY) // floor VBO already holds world positions -> identity
         val csl = loc(p, "uCausticsStrength"); if (csl >= 0) GLES30.glUniform1f(csl, scene.causticsStrength)
         val cfl = loc(p, "uCausticsFrequency"); if (cfl >= 0) GLES30.glUniform1f(cfl, scene.causticsFrequency)
         u3f(p, "uLightDir", floatArrayOf(scene.lightDirection.x, scene.lightDirection.y, scene.lightDirection.z))
@@ -525,6 +609,7 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
     private fun bindSurfaceOpticsUniforms(t: Float) {
         val p = surfaceOpticsProgram
         commonUniforms(p, t)
+        uMat4(p, "uModel", IDENTITY) // C02: valid model matrix even though Gerstner path ignores it
         val dl = loc(p, "uDeform"); if (dl >= 0) GLES30.glUniform1i(dl, 1) // surface Gerstner
         u3f(p, "uCameraPos", floatArrayOf(scene.camera.eyePosition.x, scene.camera.eyePosition.y, scene.camera.eyePosition.z))
         u3f(p, "uLightDir", floatArrayOf(scene.lightDirection.x, scene.lightDirection.y, scene.lightDirection.z))
@@ -570,7 +655,8 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         u3fv(p, "uSigmaS", scene.medium.sigmaS)
         set1f(p, "uNear", scene.camera.config.near)
         set1f(p, "uFar", scene.camera.config.far)
-        bindWaveField(p)
+        set1f(p, "uFloorBaseY", scene.floor.baseHeight) // C08 §10.1 water-slab bottom
+        bindWaveField(p, t)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
         val gpuStart = System.nanoTime()
         // GPU timing: only real query results may be recorded (no CPU/glFinish substitution).
@@ -600,17 +686,30 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sceneDepth)
         val dl = loc(p, "uSceneDepth"); if (dl >= 0) GLES30.glUniform1i(dl, 1)
-        set1f(p, "uTexel", 1f / currentFbContract.width.coerceAtLeast(1))
+        // C08 §10.3: independent texel size in both axes from the LOW-RES volume FBO.
+        val ts = loc(p, "uTexelSize")
+        if (ts >= 0) GLES30.glUniform2f(ts,
+            1f / currentFbContract.width.coerceAtLeast(1),
+            1f / currentFbContract.height.coerceAtLeast(1))
+        set1f(p, "uNear", scene.camera.config.near)
+        set1f(p, "uFar", scene.camera.config.far)
         GLES30.glBindVertexArray(0)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
     }
 
-    private fun drawBubbles(t: Float) {
+    /**
+     * C07: draw instanced bubbles into [targetFbo] (the Scene FBO carrying the REAL depth texture).
+     * GL_DEPTH_TEST stays ON and depthMask is OFF — bubbles behind floor/surface are genuinely
+     * occluded by scene depth. Transparent bubbles never write depth, so subsequent volume light
+     * integration (which reads scene depth) is not corrupted by them. No color proxy, no re-render.
+     */
+    private fun drawBubbles(t: Float, targetFbo: Int) {
         val bg = bubbleGpu ?: return
         val data = bubbles.instanceData(scene.camera)
         if (data.isEmpty()) return
         res.updateBubbleInstances(bg, data)
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, targetFbo)
+        GLES30.glViewport(0, 0, surfaceWidth, surfaceHeight)
         val p = bubbleProgram
         GLES30.glUseProgram(p)
         uMat4(p, "uViewProj", scene.camera.viewProjectionArray())
@@ -618,15 +717,17 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         u3f(p, "uCameraRight", floatArrayOf(v[0], v[4], v[8]))
         u3f(p, "uCameraUp", floatArrayOf(v[1], v[5], v[9]))
         u3f(p, "uLightDir", floatArrayOf(scene.lightDirection.x, scene.lightDirection.y, scene.lightDirection.z))
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)   // C07: real scene-depth occlusion
+        GLES30.glDepthFunc(GLES30.GL_LESS)
         GLES30.glEnable(GLES30.GL_BLEND)
         GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
-        GLES30.glDepthMask(false)
+        GLES30.glDepthMask(false)               // transparent: read depth but do not write it
         GLES30.glBindVertexArray(bg.quadVao)
         GLES30.glDrawArraysInstanced(GLES30.GL_TRIANGLE_STRIP, 0, 4, data.size / 5)
         GLES30.glBindVertexArray(0)
         GLES30.glDepthMask(true)
         GLES30.glDisable(GLES30.GL_BLEND)
-        passOrder.add("P10_BUBBLES_INSTANCED_${data.size / 5}")
+        passOrder.add("P05_BUBBLES_INSTANCED_SCENE_DEPTH_${data.size / 5}")
     }
 
     private fun effectiveDebugCode(): Int = when (debugMode) {
@@ -635,15 +736,27 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         else -> 0
     }
 
-    /** R05-B10: use the dedicated wireframe VAO; triangle VAO state is never touched. */
+    /**
+     * R05-B10 + R06-B C02 §07.4: use the dedicated wireframe VAOs, and show the SAME geometry as the
+     * production renderer — surface wireframe follows the real Gerstner wave (uDeform=1), floor
+     * wireframe follows the real static terrain (uDeform=0). Both bind a valid uModel so the debug
+     * view never displays a fake flat/different world. uWaveMeta is bound with real time (C02).
+     */
     private fun drawWireframe(t: Float) {
         GLES30.glUseProgram(wireProgram)
         uMat4(wireProgram, "uViewProj", scene.camera.viewProjectionArray())
         set1f(wireProgram, "uTime", t)
-        val dl = loc(wireProgram, "uDeform"); if (dl >= 0) GLES30.glUniform1i(dl, 0)
         set1i(wireProgram, "uDebugMode", 3)
-        bindWaveField(wireProgram)
-        listOfNotNull(surfaceGpu, floorGpu).forEach { m ->
+        bindWaveField(wireProgram, t)
+        uMat4(wireProgram, "uModel", IDENTITY) // valid model matrix for both meshes (VBO holds world/base pos)
+        val dl = loc(wireProgram, "uDeform")
+        surfaceGpu?.let { m ->
+            if (dl >= 0) GLES30.glUniform1i(dl, 1) // surface: real dynamic Gerstner geometry
+            GLES30.glBindVertexArray(m.wireVao)
+            GLES30.glDrawElements(GLES30.GL_LINES, m.edgeIndexCount, GLES30.GL_UNSIGNED_INT, 0)
+        }
+        floorGpu?.let { m ->
+            if (dl >= 0) GLES30.glUniform1i(dl, 0) // floor: real static terrain geometry
             GLES30.glBindVertexArray(m.wireVao)
             GLES30.glDrawElements(GLES30.GL_LINES, m.edgeIndexCount, GLES30.GL_UNSIGNED_INT, 0)
         }
