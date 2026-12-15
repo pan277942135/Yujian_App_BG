@@ -70,6 +70,28 @@ enum class Water3DDebugMode(val code: Int, val label: String) {
     OPTICS_ONLY(5, "仅光学"),
 }
 
+/**
+ * R06-E (static-background independence): policy for whether the legacy V1 static background
+ * host may be mounted/foregrounded at all. AUTO restricts V1 to the three contractually allowed
+ * roles (startup protection, compatibility fallback, original-master comparison). The diagnostic
+ * mode STATIC_BACKGROUND_DISABLED unmounts the V1 host unconditionally so V2 must render the whole
+ * water world on its own — used to prove there is zero static-plate dependency.
+ */
+enum class StaticBackgroundMode(val code: String) {
+    AUTO("STATIC_BACKGROUND_AUTO"),
+    STATIC_BACKGROUND_DISABLED("STATIC_BACKGROUND_DISABLED"),
+}
+
+/** R06-E: honest record of WHY (if at all) a static background is on screen / in composition. */
+enum class StaticBackgroundParticipation(val code: String) {
+    NONE_V2_EXCLUSIVE("NONE_V2_EXCLUSIVE"),
+    STARTUP_PROTECTION_V1("STARTUP_PROTECTION_V1"),
+    COMPAT_FALLBACK_V1("COMPAT_FALLBACK_V1"),
+    MASTER_COMPARE("MASTER_COMPARE"),
+    V1_PRIMARY_TAB("V1_PRIMARY_TAB"),
+    DISABLED_DIAGNOSTIC("DISABLED_DIAGNOSTIC"),
+}
+
 enum class WaterRenderPath(val code: String) {
     ORIGINAL_MASTER_STATIC("ORIGINAL_MASTER_STATIC"),
     TAB01_CANVAS_AMBIENT("TAB01_CANVAS_AMBIENT"),

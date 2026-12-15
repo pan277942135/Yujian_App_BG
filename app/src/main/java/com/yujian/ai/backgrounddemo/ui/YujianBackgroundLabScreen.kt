@@ -33,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -58,7 +59,9 @@ import kotlinx.coroutines.withContext
 import androidx.compose.runtime.rememberCoroutineScope
 import com.example.BuildConfig
 import com.example.R
+import com.yujian.ai.backgrounddemo.assets.GlobalWaterAssetRepository
 import com.yujian.ai.backgrounddemo.assets.GlobalWaterSceneAssets
+import com.yujian.ai.backgrounddemo.model.StaticBackgroundMode
 import com.yujian.ai.backgrounddemo.model.Tab03Version
 import com.yujian.ai.backgrounddemo.model.WaterTabId
 import com.yujian.ai.backgrounddemo.model.SeedMode
@@ -85,9 +88,21 @@ fun YujianBackgroundLabScreen(
     var v2Host by remember { mutableStateOf<WaterGLSurfaceView?>(null) }
     val exportScope = rememberCoroutineScope()
 
+    // R06-E §03: once V2 first frame is verified and owns the screen, the V1 static background is
+    // fully UNMOUNTED (not merely suspended) so it cannot participate in composition, and its cached
+    // Clean Plate / master Bitmap + AGSL programs are released. In STATIC_BACKGROUND_DISABLED mode
+    // V1 is never mounted at all, so V2 alone must render every layer.
+    LaunchedEffect(state.v1HostAllowed) {
+        if (!state.v1HostAllowed) {
+            loadedAssets = null
+            GlobalWaterAssetRepository.release()
+        }
+    }
+
     Box(modifier = modifier.fillMaxSize()) {
         // Full-bleed edge-to-edge water background renderer (V1 path: Tab01/Tab02/Tab03-V1).
-        // When Tab03 V2 is active, the 3D GLES surface below is drawn on top of this layer.
+        // R06-E §01/§02: mounted ONLY for the contractually allowed V1 roles. Never behind V2.
+        if (state.v1HostAllowed) {
         WaterBackgroundHost(
             activeTab = state.activeTab,
             parameters = state.activeParameters,
@@ -104,6 +119,9 @@ fun YujianBackgroundLabScreen(
             },
             // R06-A §06: suspend V1 ONLY after V2 has a real verified output and actually owns the
             // screen — never merely because V2 was selected. On V2 FAILED, V1 stays visible (fallback).
+            // R06-E: once v1HostAllowed is false this host is unmounted entirely; the flag remains
+            // true wherever the host is still mounted (startup guard/fallback), so V1 keeps animating
+            // in exactly those allowed roles and never runs a redundant loop.
             suspended = state.activeTab == WaterTabId.TAB03 &&
                 state.tab03Version == Tab03Version.V2 &&
                 !state.compareOriginalMaster &&
@@ -111,6 +129,7 @@ fun YujianBackgroundLabScreen(
                 state.actualRenderer == com.yujian.ai.backgrounddemo.model.EffectiveRenderer.TAB03_V2_ACTIVE,
             modifier = Modifier.fillMaxSize(),
         )
+        }
 
         // V2.0 real 3D water world (Tab03 only). GLSurfaceView over the 2D host; only instantiated
         // when the user selects V2, so Tab01/Tab02 and all legacy tests are untouched.
@@ -149,6 +168,9 @@ fun YujianBackgroundLabScreen(
                 onFrameStats = { cpu, first -> viewModel.onV2FrameStats(cpu, first) },
                 onQuality = { level -> viewModel.onV2Quality(level) },
                 viewRef = { v2Host = it },
+                staticBackgroundMode = state.staticBackgroundMode.code,
+                staticBackgroundParticipation = state.staticBackgroundParticipation.code,
+                v1HostMounted = state.v1HostAllowed,
             )
         }
 
@@ -351,6 +373,7 @@ fun YujianBackgroundLabScreen(
                     onUpdateParameters = { transform -> viewModel.updateActiveParameters(transform) },
                     onTab03VersionChange = { viewModel.setTab03Version(it) },
                     onV2DebugModeChange = { viewModel.setV2DebugMode(it) },
+                    onStaticBackgroundModeChange = { viewModel.setStaticBackgroundMode(it) },
                     onV2DriftChange = { viewModel.setV2DriftEnabled(it) },
                     onV2SceneParamChange = { viewModel.updateV2SceneParams(it) },
                     onV2ResetScene = { viewModel.resetV2SceneParams() },

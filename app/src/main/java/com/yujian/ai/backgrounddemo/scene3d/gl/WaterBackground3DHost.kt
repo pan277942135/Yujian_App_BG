@@ -100,6 +100,11 @@ class WaterGLSurfaceView @JvmOverloads constructor(
      * render state. Deep-copies every map/array; the UI/export thread never touches a mutable object.
      * [capturedPngs] are supplied by the C11 capture controller (real GPU/PixelCopy bytes only).
      */
+    /** R06-E: static-background policy/participation supplied by the Screen's UI state. */
+    var staticBackgroundMode: String = "STATIC_BACKGROUND_AUTO"
+    var staticBackgroundParticipation: String = "UNKNOWN"
+    var v1HostMounted: Boolean = true
+
     fun captureEvidenceSnapshot(
         capturedPngs: Map<String, ByteArray> = emptyMap(),
         captureManifest: Map<String, Any> = emptyMap(),
@@ -131,6 +136,11 @@ class WaterGLSurfaceView @JvmOverloads constructor(
             gpuCapabilities = diag.gpuCapabilities.toMap(),
             capturedPngs = capturedPngs.mapValues { it.value.copyOf() },
             captureManifest = captureManifest.toMap(),
+            staticBackgroundMode = staticBackgroundMode,
+            staticBackgroundParticipation = staticBackgroundParticipation,
+            v1HostMounted = v1HostMounted,
+            independentLayerReport = renderer3d.independentLayerReport(),
+            textureSourceReport = renderer3d.textureSourceReport(),
         )
     }
 
@@ -421,6 +431,10 @@ fun WaterBackground3DHost(
     onFrameStats: ((Float, Boolean) -> Unit)? = null,
     onQuality: ((String) -> Unit)? = null,
     viewRef: (WaterGLSurfaceView) -> Unit = {},
+    /** R06-E: static-background policy/participation (honest values for the Evidence snapshot). */
+    staticBackgroundMode: String = "STATIC_BACKGROUND_AUTO",
+    staticBackgroundParticipation: String = "UNKNOWN",
+    v1HostMounted: Boolean = true,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -452,6 +466,9 @@ fun WaterBackground3DHost(
             view.onQuality = onQuality
             view.seedEpoch = seedEpoch
             view.resetEpoch = resetEpoch
+            view.staticBackgroundMode = staticBackgroundMode
+            view.staticBackgroundParticipation = staticBackgroundParticipation
+            view.v1HostMounted = v1HostMounted
             view.installPixelCopyVerifier()
             view.setOutputVisible(outputVerified)
             view.setSceneTimeFreeze(frozenTimeSeconds)

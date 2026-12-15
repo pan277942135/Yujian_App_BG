@@ -382,6 +382,28 @@ object EvidenceZipExporterV2 {
         entries["04_RENDER_GRAPH/uniform_binding_errors.json"] = JSONObject().put("errors", d.uniformBindingErrors).toString(2)
         entries["04_RENDER_GRAPH/effective_parameters.json"] = JSONObject(snapshot.effectiveParameters).toString(2)
 
+        // R06-E (§01-§07): static-background independence. All values come from the single immutable
+        // snapshot; the layer/texture reports are derived from the GL-thread executed pass list, never
+        // hardcoded PASS. No static plate is ever counted as a 3D layer.
+        val layerReport = snapshot.independentLayerReport
+        val all3dLayers = listOf("surface_layer", "floor_world_caustics_layer", "water_body_scene_fbo",
+            "bubbles_3d_layer", "volumetric_light_layer", "depth_aware_composite")
+        val executed3dLayers = all3dLayers.count { layerReport[it] == true }
+        entries["04_RENDER_GRAPH/static_background_independence.json"] = JSONObject().apply {
+            put("static_background_mode", snapshot.staticBackgroundMode)
+            put("static_background_participation", snapshot.staticBackgroundParticipation)
+            put("v1_host_mounted", snapshot.v1HostMounted)
+            put("actual_renderer", snapshot.actualRenderer)
+            put("independent_3d_output_shot", snapshot.independentCaptureShot)
+            put("independent_3d_layers_executed", executed3dLayers)
+            put("independent_3d_layers_required", all3dLayers.size)
+            put("independent_3d_complete", executed3dLayers == all3dLayers.size)
+            put("layer_detail", JSONObject(layerReport))
+            put("texture_sources", JSONObject(snapshot.textureSourceReport))
+            put("policy", "V2 final composition never samples master/clean-plate/static image; V1 only for startup guard, compat fallback, master compare; static plate never fills a missing 3D layer.")
+            put("basis", "immutable GL-thread snapshot + executed pass list")
+        }.toString(2)
+
         val standardShots = listOf(
             "01_ORIGINAL_MASTER", "02_TAB01_V1", "03_TAB02_V1", "04_TAB03_V1",
             "05_TAB03_V2_DEFAULT", "06_TAB03_V2_STATIC", "07_TAB03_V2_NO_PARTICLES",
@@ -413,6 +435,10 @@ object EvidenceZipExporterV2 {
             put("expected_standard_shots", 15)
             put("captured_count", standardShots.count { binary.containsKey("05_VISUAL_CAPTURE/$it.png") })
             put("capture_method", snapshot.captureManifest.getOrElse("method") { "NONE" })
+            put("independent_3d_output_shot", snapshot.independentCaptureShot)
+            put("independent_3d_output_is_pure_3d", !snapshot.v1HostMounted &&
+                snapshot.staticBackgroundParticipation == "DISABLED_DIAGNOSTIC" ||
+                snapshot.staticBackgroundParticipation == "NONE_V2_EXCLUSIVE")
             put("shots", manifestArr)
         }.toString(2)
 
@@ -456,6 +482,11 @@ object EvidenceZipExporterV2 {
             put("G05_OPTICS", g05g09); put("G06_ASPECT_RATIOS", g05g09); put("G07_V1_REGRESSION", g05g09)
             put("G08_CONSOLE_EVIDENCE", g00); put("G09_EXACT_HEAD_CI", g00); put("G10_HUAWEI_PERF", g10g11)
             put("G11_USER_VISUAL", g10g11)
+            put("G12_STATIC_BACKGROUND_INDEPENDENCE", gate(
+                if (v2Presented && executed3dLayers == all3dLayers.size &&
+                    snapshot.staticBackgroundParticipation in setOf("NONE_V2_EXCLUSIVE", "DISABLED_DIAGNOSTIC"))
+                    "PENDING_REVIEW" else "NOT_RUN",
+                "04_RENDER_GRAPH/static_background_independence.json; layer+texture reports from GL thread"))
             put("policy", "Separate gates; no capability-as-runtime, no empty-sample PASS")
         }.toString(2)
         entries["09_ACCEPTANCE/known_issues.md"] = KNOWN_ISSUES
@@ -491,5 +522,8 @@ object EvidenceZipExporterV2 {
 - APK SHA-256 is computed externally in the CI Build Manifest (self-referential hash cannot be embedded).
 - Device acceptance G10/G11 requires HUAWEI CMS-AL20 physical device and user confirmation.
 - In-app evidence never asserts GitHub CI pass/fail; correlate via the CI Build Manifest.
+- R06-E: static-background independence is recorded from the immutable snapshot. Layer/texture reports
+  are derived from the executed GL pass list; on a no-GPU session all layers read false and G12 is NOT_RUN.
+  A static plate is never counted as a 3D layer. The pure-3D output shot is named explicitly.
 """.trimIndent()
 }

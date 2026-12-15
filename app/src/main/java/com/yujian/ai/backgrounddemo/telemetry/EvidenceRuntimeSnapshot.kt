@@ -31,6 +31,13 @@ data class EvidenceRuntimeSnapshot(
     val gpuCapabilities: Map<String, Any>,
     val capturedPngs: Map<String, ByteArray>, // deep-copied real GPU/PixelCopy captures (may be empty)
     val captureManifest: Map<String, Any>,
+    // R06-E (static-background independence). Defaults keep the frozen B09/C10 constructors valid.
+    val staticBackgroundMode: String = "STATIC_BACKGROUND_AUTO",
+    val staticBackgroundParticipation: String = "UNKNOWN",
+    val v1HostMounted: Boolean = true,
+    val independentLayerReport: Map<String, Any> = emptyMap(),
+    val textureSourceReport: Map<String, Any> = emptyMap(),
+    val independentCaptureShot: String = "05_TAB03_V2_DEFAULT",
 ) {
     /** Validate all captured PNGs are real PNG bytes (magic). Never trust extension alone. */
     fun validatePngs(): Map<String, Boolean> = capturedPngs.mapValues { (_, bytes) ->

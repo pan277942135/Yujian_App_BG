@@ -68,6 +68,7 @@ fun LabControlSheet(
     onUpdateParameters: ((com.yujian.ai.backgrounddemo.model.WaterRenderParameters) -> com.yujian.ai.backgrounddemo.model.WaterRenderParameters) -> Unit,
     onTab03VersionChange: (Tab03Version) -> Unit = {},
     onV2DebugModeChange: (Water3DDebugMode) -> Unit = {},
+    onStaticBackgroundModeChange: (com.yujian.ai.backgrounddemo.model.StaticBackgroundMode) -> Unit = {},
     onV2DriftChange: (Boolean) -> Unit = {},
     onV2SceneParamChange: ((com.yujian.ai.backgrounddemo.scene3d.WaterSceneParams) -> com.yujian.ai.backgrounddemo.scene3d.WaterSceneParams) -> Unit = {},
     onV2ResetScene: () -> Unit = {},
@@ -236,6 +237,27 @@ fun LabControlSheet(
                                     label = { Text("相机漂移", style = MaterialTheme.typography.labelSmall) },
                                     modifier = Modifier.testTag("v2_drift_toggle"),
                                 )
+                            }
+
+                            // R06-E §05: independent-3D diagnostic — unmounts the V1 static host so
+                            // V2 alone must render surface/floor/volume/caustics/bubbles.
+                            Text(
+                                text = "静态底图隔离（V2 独立三维诊断）",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                com.yujian.ai.backgrounddemo.model.StaticBackgroundMode.entries.forEach { bgMode ->
+                                    FilterChip(
+                                        selected = state.staticBackgroundMode == bgMode,
+                                        onClick = { onStaticBackgroundModeChange(bgMode) },
+                                        label = { Text(bgMode.code, style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("static_bg_${bgMode.name}"),
+                                    )
+                                }
                             }
 
                             // Round02/03 optical sliders — each drives a real render uniform.

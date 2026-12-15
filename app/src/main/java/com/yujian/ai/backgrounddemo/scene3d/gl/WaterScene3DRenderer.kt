@@ -862,6 +862,42 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         actualRendererPath = if (firstFrameSubmitted) "TAB03_V2_GLES3" else "TAB03_V2_INITIALIZING",
     )
 
+    /**
+     * R06-E §05/§07: honest, GL-thread-derived report of which real 3D layers this frame actually
+     * executed. Derived ONLY from the executed pass list — never a fixed "all present" assertion.
+     * On a no-GPU / not-yet-rendered snapshot the pass list is empty and every flag is false.
+     */
+    fun independentLayerReport(): Map<String, Any> {
+        val p = passOrder.toList()
+        val has = { prefix: String -> p.any { it.startsWith(prefix) } }
+        return mapOf(
+            "surface_layer" to has("P03B"),
+            "floor_world_caustics_layer" to has("P03_"),
+            "water_body_scene_fbo" to has("P04"),
+            "bubbles_3d_layer" to has("P05"),
+            "volumetric_light_layer" to has("P08"),
+            "depth_aware_composite" to has("P09"),
+            "static_plate_sampled" to false, // V2 render graph binds no bitmap; analytic shaders only
+            "basis" to "executed_pass_list_GL_thread",
+            "executed_passes" to p,
+        )
+    }
+
+    /**
+     * R06-E §04: texture/material sources. The V2 program is analytic/procedural: no static image
+     * is sampled for material, normal or optics. Detail normal = derivative of the Gerstner field,
+     * Fresnel/Snell/TIR are closed-form (no LUT texture); scene depth is a real render target.
+     */
+    fun textureSourceReport(): Map<String, Any> = mapOf(
+        "material_texture" to "PROCEDURAL_GERSTNER_ANALYTIC",
+        "normal_texture" to "ANALYTIC_DERIVATIVE_DETAIL_NORMAL_uDetailNormal",
+        "optical_lut" to "ANALYTIC_FRESNEL_SNELL_TIR_NO_LUT_TEXTURE",
+        "scene_depth" to "REAL_DEPTH_COMPONENT24_RENDER_TARGET",
+        "static_background_image" to "NOT_SAMPLED",
+        "acts_on_3d_geometry" to true,
+        "note" to "Material/normal/optics are analytic functions of 3D geometry; no bitmap fills a missing layer.",
+    )
+
     fun meshStatistics(): Map<String, Any> = mapOf(
         "surface" to scene.surface.buildMesh().statistics(),
         "floor" to scene.floor.buildMesh().statistics(),

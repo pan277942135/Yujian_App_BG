@@ -5,6 +5,8 @@ import com.yujian.ai.backgrounddemo.model.PerformanceSnapshot
 import com.yujian.ai.backgrounddemo.model.SeedMode
 import com.yujian.ai.backgrounddemo.model.Tab03Version
 import com.yujian.ai.backgrounddemo.model.Water3DDebugMode
+import com.yujian.ai.backgrounddemo.model.StaticBackgroundMode
+import com.yujian.ai.backgrounddemo.model.StaticBackgroundParticipation
 import com.yujian.ai.backgrounddemo.model.EffectiveRenderer
 import com.yujian.ai.backgrounddemo.model.WaterRenderParameters
 import com.yujian.ai.backgrounddemo.scene3d.WaterSceneParams
@@ -58,9 +60,44 @@ data class WaterLabUiState(
     /** R06-A: true only after a real surface-output verification, drives V1 suspension/fallback. */
     val v2OutputVerified: Boolean = false,
     val v2RetryToken: Int = 0,
+    /** R06-E: static-background policy. AUTO = V1 only for startup/fallback/master-compare. */
+    val staticBackgroundMode: StaticBackgroundMode = StaticBackgroundMode.AUTO,
 ) {
     val activeParameters: WaterRenderParameters
         get() = parametersByTab[activeTab] ?: WaterRenderParameters.defaultsFor(activeTab)
+
+    /**
+     * R06-E §01/§02/§03: the ONLY situations in which the legacy V1 static host may be mounted.
+     * On Tab01/Tab02 V1 is the primary renderer; on Tab03-V1 it is the selected renderer; master
+     * comparison explicitly requests the plate. For Tab03-V2 the plate is allowed only as a
+     * startup guard (not yet verified) or a compatibility fallback (FAILED) — and NEVER once V2
+     * owns the screen. STATIC_BACKGROUND_DISABLED removes it from every path.
+     */
+    val v1HostAllowed: Boolean
+        get() {
+            // V1-primary tabs have no V2 path at all — V1 IS the renderer; diagnostics don't apply.
+            if (activeTab != WaterTabId.TAB03 || tab03Version == Tab03Version.V1) return true
+            // Explicit original-master comparison is a contractual V1 role (and V2 is unmounted then).
+            if (compareOriginalMaster) return true
+            // Tab03 V2 flow: the diagnostic mode removes V1 in every state, proving V2 is self-sufficient.
+            if (staticBackgroundMode == StaticBackgroundMode.STATIC_BACKGROUND_DISABLED) return false
+            // AUTO: startup guard (not verified) or compat fallback only — never while V2 owns screen.
+            return !v2OutputVerified || actualRenderer == EffectiveRenderer.TAB03_V2_FALLBACK
+        }
+
+    /** R06-E §06: honest label of the static-background participation state for evidence/UI. */
+    val staticBackgroundParticipation: StaticBackgroundParticipation
+        get() = when {
+            activeTab != WaterTabId.TAB03 || tab03Version == Tab03Version.V1 ->
+                StaticBackgroundParticipation.V1_PRIMARY_TAB
+            compareOriginalMaster -> StaticBackgroundParticipation.MASTER_COMPARE
+            staticBackgroundMode == StaticBackgroundMode.STATIC_BACKGROUND_DISABLED ->
+                StaticBackgroundParticipation.DISABLED_DIAGNOSTIC
+            actualRenderer == EffectiveRenderer.TAB03_V2_FALLBACK ->
+                StaticBackgroundParticipation.COMPAT_FALLBACK_V1
+            !v2OutputVerified -> StaticBackgroundParticipation.STARTUP_PROTECTION_V1
+            else -> StaticBackgroundParticipation.NONE_V2_EXCLUSIVE
+        }
 }
 
 class YujianBackgroundLabViewModel : ViewModel() {
@@ -120,6 +157,7 @@ class YujianBackgroundLabViewModel : ViewModel() {
                 resetEpoch = state.resetEpoch + 1,
                 v2SceneParams = WaterSceneParams(),
                 v2DebugMode = Water3DDebugMode.NEUTRAL,
+                staticBackgroundMode = StaticBackgroundMode.AUTO,
                 v2DriftEnabled = true,
                 v2Ready = false,
                 v2OutputVerified = false,
@@ -190,6 +228,14 @@ class YujianBackgroundLabViewModel : ViewModel() {
 
     fun setV2DebugMode(mode: Water3DDebugMode) {
         _uiState.update { it.copy(v2DebugMode = mode) }
+    }
+
+    /**
+     * R06-E §05: switch the static-background diagnostic policy. DISABLED unmounts the V1 host
+     * (see [WaterLabUiState.v1HostAllowed]) so V2 alone must render every layer.
+     */
+    fun setStaticBackgroundMode(mode: StaticBackgroundMode) {
+        _uiState.update { it.copy(staticBackgroundMode = mode) }
     }
 
     fun setV2DriftEnabled(enabled: Boolean) {

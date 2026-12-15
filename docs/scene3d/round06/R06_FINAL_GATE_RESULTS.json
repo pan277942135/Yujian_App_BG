@@ -7,7 +7,7 @@
     "R06_A": "c5be1181676c91e9252c9ab4ff96b16376cf1005",
     "R06_B": "49b8bc2d4e576ccf646977a266c6bb41b8fb825d",
     "R06_C": "5806c04c6ae21977cbf4b70843d0451b2a5f2760",
-    "R06_D": "pending final commit"
+    "R06_D": "30032b6cfc7e34ca52f16f9c67100db050b0e7cb"
   },
   "gates": {
     "R06_A_FIRST_FRAME_EXECUTION_CLOSURE": {
@@ -37,7 +37,7 @@
     "G06_FIVE_ASPECT_RATIOS": { "status": "PENDING", "basis": "requires device rendering at multiple sizes" },
     "G07_V1_TAB_REGRESSION": { "status": "PASS", "basis": "original 111 tests kept green; V1 explicit option retained" },
     "G08_CONSOLE_EVIDENCE": { "status": "CODE_TEST_PASS", "basis": "honest evidence ZIP, no fake PNG/PASS, identity real" },
-    "G09_EXACT_HEAD_CI_APK": { "status": "PENDING_CI", "basis": "to be confirmed by final CI run" },
+    "G09_EXACT_HEAD_CI_APK": { "status": "PASS", "basis": "CI run 49428674772 success; exact_head_check=PASS; apk_to_actions_sha_link=PASS; embedded_source_sha=30032b6... verified in APK dex" },
     "G10_HUAWEI_PERF": { "status": "PENDING", "basis": "HUAWEI CMS-AL20 physical device performance not measured" },
     "G11_USER_VISUAL": { "status": "PENDING", "basis": "user visual acceptance not done" }
   },
@@ -46,6 +46,31 @@
     "lint_errors": 0,
     "assembleDebug": "PASS",
     "new_tests_this_round": 42
+  },
+  "exact_head_final_identity": {
+    "ci_run_id": "49428674772",
+    "ci_check_name": "Verify identity, compile, test, lint & package V2.0 APK",
+    "ci_conclusion": "success",
+    "final_head_sha": "30032b6cfc7e34ca52f16f9c67100db050b0e7cb",
+    "remote_branch_head": "30032b6cfc7e34ca52f16f9c67100db050b0e7cb",
+    "actions_head_sha": "30032b6cfc7e34ca52f16f9c67100db050b0e7cb",
+    "ci_manifest_commit_sha": "30032b6cfc7e34ca52f16f9c67100db050b0e7cb",
+    "apk_embedded_source_sha": "30032b6cfc7e34ca52f16f9c67100db050b0e7cb",
+    "identity_equation": "Final Source SHA = Remote HEAD = Actions Head SHA = CI Manifest SHA = APK Embedded SHA = 30032b6...",
+    "exact_head_check": "PASS",
+    "apk_to_actions_sha_link": "PASS",
+    "apk_sha256": "17af827144fca1f3d48745fdf6a44349aa93f6ab9d7452b5e3a7484faf7b2b3e",
+    "apk_size_bytes": 27499131,
+    "apk_artifact_name": "Yujian-Background-Demo-V2.0-debug.apk",
+    "delivery_apk_name": "Yujian-Background-Demo-V2.0-Round06-debug.apk",
+    "application_id": "com.aistudio.yujianwaterlab.bgdemo",
+    "version_name": "2.0.0",
+    "version_code": 2,
+    "signer_cert_sha256": "d4167dfacd573a3b7f6d89b31c2ddbdd3e4e0a8a5a0cf60a228a7b2cc00d5a2d",
+    "signer_dn": "CN=Android Debug, O=Android, C=US",
+    "master_sha256": "96fc73374a5cb0f4a704631e381d6bc1e4f443c4d4257b67c46c4f0083f53bea",
+    "unit_test_count_from_ci_xml": 153,
+    "note": "Exact-head kept intact: these final identity values are recorded in workspace docs, NOT committed, to avoid changing HEAD and rebuilding APK."
   },
   "state": "DEVICE_DIAGNOSTIC_CANDIDATE_GPU_RUNTIME_PENDING"
 }
