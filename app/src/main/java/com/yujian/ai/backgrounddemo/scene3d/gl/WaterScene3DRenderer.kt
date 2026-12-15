@@ -29,11 +29,37 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         companion object { fun from(code: Int) = entries.find { it.code == code } ?: NEUTRAL }
     }
 
-    /** Staged readiness (R05-B09): never call CPU submit a presented frame. */
+    /**
+     * R06-A (C01/C05): fine-grained lifecycle. CRITICAL invariant — a framebuffer-ready renderer
+     * MUST be able to render before any frame is submitted. The terminal `ready` flag is NEVER the
+     * render gate; [canRender] is derived from real resource conditions only, breaking the old
+     * FRAMEBUFFERS_READY -> (ready==false) -> no render -> no FIRST_VALID_FRAME circular dependency.
+     */
     enum class ReadyStage {
-        NONE, CONTEXT_READY, SHADERS_READY, GEOMETRY_READY, FRAMEBUFFERS_READY,
-        FIRST_VALID_FRAME_SUBMITTED, FIRST_FRAME_PRESENTED, RENDERER_READY
+        NONE, CONTEXT_READY, SHADERS_READY, GEOMETRY_READY, WAITING_SURFACE_SIZE,
+        FRAMEBUFFERS_READY, FIRST_VALID_FRAME_SUBMITTED, FIRST_FRAME_OUTPUT_VERIFIED,
+        FIRST_FRAME_PRESENTED, RENDERER_READY, FAILED, RELEASED
     }
+
+    /** R06-A §04.4: honest evidence levels; never fabricate a higher level than actually obtained. */
+    enum class OutputEvidenceLevel {
+        NONE, DRAW_SUBMITTED, GPU_OUTPUT_VERIFIED, SURFACE_OUTPUT_VERIFIED, DISPLAY_PRESENT_VERIFIED
+    }
+
+    /** R06-A §04.5: immutable snapshot captured when the startup watchdog trips. */
+    data class StartupStall(
+        val lastStage: String,
+        val contextGeneration: Int,
+        val programCount: Int,
+        val surfaceWidth: Int,
+        val surfaceHeight: Int,
+        val fboComplete: Boolean,
+        val frameAttempts: Int,
+        val executedPasses: List<String>,
+        val glError: Int,
+        val reason: String,
+        val atNanos: Long,
+    )
 
     private var res = WaterGpuResourceManager()
     private var neutralProgram = 0
@@ -53,16 +79,57 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
     private var currentFbContract = FramebufferContract(1080, 2400, 0.5f)
 
     /** B09: increment on every successful context init; stale handles carry an old generation. */
-    var contextGeneration: Int = 0
+    @Volatile var contextGeneration: Int = 0
         private set
-    var readyStage: ReadyStage = ReadyStage.NONE
+    @Volatile var readyStage: ReadyStage = ReadyStage.NONE
         private set
-    val ready: Boolean get() = readyStage == ReadyStage.RENDERER_READY ||
-            readyStage == ReadyStage.FIRST_FRAME_PRESENTED ||
-            readyStage == ReadyStage.FIRST_VALID_FRAME_SUBMITTED
+
+    /**
+     * R06-A (C01): the ONLY gate the host uses before calling render().
+     * Derived from actual conditions — NEVER from a terminal `ready` flag, which would re-create
+     * the circular dependency. All conditions are observable without drawing a frame.
+     */
+    val canRender: Boolean
+        get() = readyStage != ReadyStage.FAILED && readyStage != ReadyStage.RELEASED &&
+            readyStage != ReadyStage.NONE &&
+            contextGeneration > 0 &&
+            surfaceWidth > 1 && surfaceHeight > 1 &&   // reject 1x1 placeholder targets
+            !blockingInitError &&
+            allProgramsLinked &&
+            surfaceGpu != null && floorGpu != null &&
+            bubbleGpu != null &&
+            depthFbo?.complete == true
+
+    /** R06-A: terminal flags separated from [canRender]. */
+    val firstFrameSubmitted: Boolean get() = firstValidFrameDrawn
+    @Volatile var firstFrameOutputVerified: Boolean = false
+        private set
+    val rendererReady: Boolean get() = readyStage == ReadyStage.RENDERER_READY
+    @Volatile var outputEvidenceLevel: OutputEvidenceLevel = OutputEvidenceLevel.NONE
+        private set
+
+    /** Backward-compatible terminal view; the host no longer uses this as a render gate. */
+    val ready: Boolean get() = rendererReady || readyStage == ReadyStage.FIRST_FRAME_PRESENTED
+
+    @Volatile var surfaceWidth: Int = 0
+        private set
+    @Volatile var surfaceHeight: Int = 0
+        private set
+
+    /** R06-A §04.5: startup watchdog, independent of the render loop. */
+    @Volatile var startupStall: StartupStall? = null
+        private set
+    private var frameAttempts: Int = 0
+    private var blockingInitError: Boolean = false
+    private var allProgramsLinked: Boolean = false
+
+    /** Last REAL GL error sampled at a diagnostic point (init / first frame), not a stale cache. */
+    @Volatile var lastSampledGlError: Int = GLES30.GL_NO_ERROR
+        private set
+
     var initializedAtMs: Long = 0L
         private set
-    var firstValidFrameDrawn: Boolean = false
+    @Volatile var firstValidFrameDrawn: Boolean = false
         private set
     var debugMode: DebugMode = DebugMode.NEUTRAL
     var evidenceFboEnabled: Boolean = true
@@ -84,16 +151,28 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
     /** B13: GPU capabilities captured once per context on the GL thread; immutable for evidence. */
     private var cachedGpuCapabilities: Map<String, Any> = mapOf("gpu_vendor" to "NOT_CAPTURED_NO_GL_CONTEXT")
 
-    /** Must be called on the GL thread with a current EGL context. Re-init after context loss. */
-    fun init(width: Int, height: Int) {
+    /**
+     * R06-A §04.3: called on the GL thread from onSurfaceCreated — context + size-INDEPENDENT
+     * resources only. No size-dependent FBO is created here; that is resize()'s job once the real
+     * surface dimensions arrive. A new context generation always re-builds all resources.
+     */
+    fun init() {
         val t0 = System.nanoTime()
-        // B09: do NOT skip on `ready`; a new context generation always re-builds resources.
         contextGeneration++
         res.releaseAll()
         locCache.clear()
         uniformBindingErrors = mutableListOf()
         readyStage = ReadyStage.NONE
         firstValidFrameDrawn = false
+        firstFrameOutputVerified = false
+        outputEvidenceLevel = OutputEvidenceLevel.NONE
+        blockingInitError = false
+        allProgramsLinked = false
+        startupStall = null
+        frameAttempts = 0
+        surfaceWidth = 0
+        surfaceHeight = 0
+        lastSampledGlError = GLES30.GL_NO_ERROR
 
         neutralProgram = res.compileProgram(GLShaderSource.SURFACE_VERTEX, GLShaderSource.DEPTH_FRAGMENT)
         surfaceOpticsProgram = res.compileProgram(GLShaderSource.SURFACE_VERTEX, GLShaderSource.SURFACE_OPTICS_FRAGMENT)
@@ -103,12 +182,15 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         compositeProgram = res.compileProgram(GLShaderSource.FULLSCREEN_VERTEX, GLShaderSource.COMPOSITE_FRAGMENT)
         bubbleProgram = res.compileProgram(GLShaderSource.BUBBLE_VERTEX, GLShaderSource.BUBBLE_FRAGMENT)
         readyStage = ReadyStage.CONTEXT_READY
-        if (neutralProgram == 0 || surfaceOpticsProgram == 0 || causticsProgram == 0 || wireProgram == 0 ||
-            volumetricProgram == 0 || compositeProgram == 0 || bubbleProgram == 0
-        ) {
+        val shadersOk = neutralProgram != 0 && surfaceOpticsProgram != 0 && causticsProgram != 0 &&
+            wireProgram != 0 && volumetricProgram != 0 && compositeProgram != 0 && bubbleProgram != 0
+        if (!shadersOk) {
+            blockingInitError = true
+            failInit("SHADER_COMPILE_OR_LINK_FAILED")
             res.releaseAll()
-            return // shaders failed: partial resources already released; READY stays < shaders stage
+            return
         }
+        allProgramsLinked = true
         readyStage = ReadyStage.SHADERS_READY
 
         surfaceGpu = res.uploadMesh(scene.surface.buildMesh())
@@ -116,41 +198,95 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         bubbleGpu = res.createBubbleRenderer()
         readyStage = ReadyStage.GEOMETRY_READY
 
-        // Rebuild scene FBO as a REAL depth-texture FBO; guard incomplete.
-        res.deleteFbo(depthFbo)
-        depthFbo = if (evidenceFboEnabled && width > 0 && height > 0)
-            res.createDepthTextureFbo(width, height).takeIf { it.complete } else null
-        setupVolumetricFbo(width, height)
-        readyStage = ReadyStage.FRAMEBUFFERS_READY
-
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
         GLES30.glDepthFunc(GLES30.GL_LESS)
         GLES30.glClearColor(0.34f, 0.83f, 0.94f, 1f)
         cachedGpuCapabilities = res.gpuCapabilities() // B13: real glGetString on the GL thread
         profiler.detectGpuTiming()
         initializedAtMs = (System.nanoTime() - t0) / 1_000_000L
-        if (res.lastGlError() != GLES30.GL_NO_ERROR || res.lastError.isNotEmpty()) {
-            uniformBindingErrors.add(res.lastError)
+        // R06-A/C: sample the REAL GL error at this diagnostic point, not a stale cache.
+        lastSampledGlError = GLES30.glGetError()
+        if (lastSampledGlError != GLES30.GL_NO_ERROR || res.lastError.isNotEmpty()) {
+            uniformBindingErrors.add(res.lastError.ifEmpty { "GL error at init 0x${Integer.toHexString(lastSampledGlError)}" })
         }
+        // R06-A: width/height not applied yet — wait for onSurfaceChanged with a real size.
+        readyStage = ReadyStage.WAITING_SURFACE_SIZE
+    }
+
+    /** R06-A §04.5: record an immutable init-failure diagnostic snapshot. */
+    private fun failInit(reason: String) {
+        readyStage = ReadyStage.FAILED
+        lastSampledGlError = GLES30.glGetError()
+        startupStall = StartupStall(
+            lastStage = readyStage.name,
+            contextGeneration = contextGeneration,
+            programCount = listOf(neutralProgram, surfaceOpticsProgram, causticsProgram, wireProgram,
+                volumetricProgram, compositeProgram, bubbleProgram).count { it != 0 },
+            surfaceWidth = surfaceWidth,
+            surfaceHeight = surfaceHeight,
+            fboComplete = depthFbo?.complete == true,
+            frameAttempts = frameAttempts,
+            executedPasses = passOrder.toList(),
+            glError = lastSampledGlError,
+            reason = reason,
+            atNanos = System.nanoTime(),
+        )
     }
 
     private fun setupVolumetricFbo(width: Int, height: Int) {
         res.deleteFbo(volumetricFbo)
-        currentFbContract = FramebufferContract(width.coerceAtLeast(1), height.coerceAtLeast(1), volumetricScale)
-        volumetricFbo = if (width > 0 && height > 0) {
+        currentFbContract = FramebufferContract(width.coerceAtLeast(2), height.coerceAtLeast(2), volumetricScale)
+        volumetricFbo = if (width > 1 && height > 1) {
             res.createDepthTextureFbo(currentFbContract.width, currentFbContract.height).takeIf { it.complete }
         } else null
     }
 
+    /**
+     * R06-A §04.3: onSurfaceChanged applies the REAL width/height. Never depends on rendererReady.
+     * Revalidates scene color/depth size, volume FBO size, viewport (in render) and projection aspect.
+     * Rejects 1x1 placeholder targets; an incomplete FBO is a blocking error, not FRAMEBUFFERS_READY.
+     */
     fun resize(width: Int, height: Int) {
+        if (readyStage == ReadyStage.FAILED || readyStage == ReadyStage.RELEASED) return
+        // A stale context generation cannot apply a size to its own (already-destroyed) resources.
+        if (contextGeneration <= 0) return
+        surfaceWidth = width
+        surfaceHeight = height
         res.deleteFbo(depthFbo)
-        depthFbo = if (evidenceFboEnabled && width > 0 && height > 0)
+        depthFbo = if (evidenceFboEnabled && width > 1 && height > 1)
             res.createDepthTextureFbo(width, height).takeIf { it.complete } else null
         setupVolumetricFbo(width, height)
+        // Update real camera aspect at the actual surface size (projection matrix).
+        scene.camera.setAspect(width.toFloat() / height.coerceAtLeast(1))
+
+        lastSampledGlError = GLES30.glGetError()
+        if (depthFbo?.complete != true || lastSampledGlError != GLES30.GL_NO_ERROR) {
+            blockingInitError = true
+            failInit("SURFACE_FBO_INCOMPLETE_OR_GL_ERROR")
+            return
+        }
+        blockingInitError = false
+        startupStall = null
+        readyStage = ReadyStage.FRAMEBUFFERS_READY
+    }
+
+    /** R06-A: called by the host when a real display/present event is observable; never from draw. */
+    fun markOutputVerified(level: OutputEvidenceLevel) {
+        if (!firstFrameSubmitted) return
+        if (level.ordinal > outputEvidenceLevel.ordinal) outputEvidenceLevel = level
+        if (level != OutputEvidenceLevel.NONE && !firstFrameOutputVerified) {
+            firstFrameOutputVerified = true
+            if (readyStage == ReadyStage.FIRST_VALID_FRAME_SUBMITTED) {
+                readyStage = ReadyStage.FIRST_FRAME_OUTPUT_VERIFIED
+            }
+        }
     }
 
     fun render(timeSeconds: Float, width: Int, height: Int) {
-        if (readyStage.ordinal < ReadyStage.FRAMEBUFFERS_READY.ordinal) return
+        // R06-A (C01): canRender is derived from real conditions and does NOT require a frame to
+        // have been submitted yet. This is the exact break of the old circular dependency.
+        if (!canRender) return
+        frameAttempts++
         passOrder.clear()
         val cpuStart = System.nanoTime()
 
@@ -227,17 +363,71 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
 
         lastCpuSubmitMs = (System.nanoTime() - cpuStart) / 1_000_000f
         profiler.onCpuSubmit(lastCpuSubmitMs)
-        if (readyStage == ReadyStage.FRAMEBUFFERS_READY && res.lastGlError() == GLES30.GL_NO_ERROR) {
-            readyStage = ReadyStage.FIRST_VALID_FRAME_SUBMITTED
-            firstValidFrameDrawn = true
+        // R06-A: sample the REAL GL error at the end of the first frame (not a stale cache).
+        lastSampledGlError = GLES30.glGetError()
+        if (readyStage == ReadyStage.FRAMEBUFFERS_READY) {
+            if (lastSampledGlError == GLES30.GL_NO_ERROR && passOrder.isNotEmpty()) {
+                // DRAW_SUBMITTED: CPU commands submitted with a real pass list. Output verification
+                // is a SEPARATE later step — never claim a presented/display frame here.
+                readyStage = ReadyStage.FIRST_VALID_FRAME_SUBMITTED
+                firstValidFrameDrawn = true
+                if (outputEvidenceLevel == OutputEvidenceLevel.NONE) {
+                    outputEvidenceLevel = OutputEvidenceLevel.DRAW_SUBMITTED
+                }
+            } else {
+                blockingInitError = true
+                failInit("FIRST_FRAME_GL_ERROR_OR_EMPTY_PASS_LIST")
+            }
         }
     }
 
-    /** Called by the host after eglSwapBuffers / present to advance readiness (R05-B09). */
+    /**
+     * R06-A §04.4: called by the host after an OBSERVABLE present event (e.g. PixelCopy/surface
+     * capture) — NEVER from inside onDrawFrame. Advancing to RENDERER_READY still requires an
+     * output-verified level, so a mere eglSwapBuffers success cannot fake physical presentation.
+     */
     fun markPresented() {
-        if (readyStage == ReadyStage.FIRST_VALID_FRAME_SUBMITTED) readyStage = ReadyStage.FIRST_FRAME_PRESENTED
-        if (readyStage == ReadyStage.FIRST_FRAME_PRESENTED) readyStage = ReadyStage.RENDERER_READY
+        if (readyStage == ReadyStage.FIRST_FRAME_OUTPUT_VERIFIED ||
+            outputEvidenceLevel.ordinal >= OutputEvidenceLevel.SURFACE_OUTPUT_VERIFIED.ordinal
+        ) {
+            if (readyStage == ReadyStage.FIRST_FRAME_OUTPUT_VERIFIED) readyStage = ReadyStage.FIRST_FRAME_PRESENTED
+            if (readyStage == ReadyStage.FIRST_FRAME_PRESENTED) readyStage = ReadyStage.RENDERER_READY
+        }
     }
+
+    /** R06-A §04.5: watchdog probe; if startup stalls, freeze an immutable diagnostic snapshot. */
+    fun checkStartupWatchdog(timeoutMs: Long) {
+        if (readyStage == ReadyStage.RENDERER_READY || firstFrameOutputVerified) return
+        if (startupStall != null) return
+        // Only meaningful once init has had a chance to run (CONTEXT_READY or later).
+        if (readyStage == ReadyStage.NONE) return
+        val now = System.nanoTime()
+        val stalledAt = if (initializedAtMs > 0) initializedAtMs else 0L
+        // The watchdog is driven by the host with an elapsed wall-clock budget; when it fires we
+        // record the last known stage and current resource status.
+        if (elapsedSinceWatchdogStartMs(now) >= timeoutMs) {
+            startupStall = StartupStall(
+                lastStage = readyStage.name,
+                contextGeneration = contextGeneration,
+                programCount = listOf(neutralProgram, surfaceOpticsProgram, causticsProgram, wireProgram,
+                    volumetricProgram, compositeProgram, bubbleProgram).count { it != 0 },
+                surfaceWidth = surfaceWidth,
+                surfaceHeight = surfaceHeight,
+                fboComplete = depthFbo?.complete == true,
+                frameAttempts = frameAttempts,
+                executedPasses = passOrder.toList(),
+                glError = lastSampledGlError,
+                reason = "STARTUP_WATCHDOG_TIMEOUT lastStage=${readyStage.name} initMs=$stalledAt",
+                atNanos = now,
+            )
+            blockingInitError = true
+            readyStage = ReadyStage.FAILED
+        }
+    }
+
+    private var watchdogStartNanos: Long = System.nanoTime()
+    fun armWatchdog() { watchdogStartNanos = System.nanoTime() }
+    private fun elapsedSinceWatchdogStartMs(now: Long): Long = (now - watchdogStartNanos) / 1_000_000L
 
     // B08: effective params applied from quality controller without mutating the user's scene values.
     private var volumetricSteps: Int = 8
@@ -465,6 +655,15 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
     data class DiagnosticSnapshot(
         val generation: Int,
         val readyStage: String,
+        val canRender: Boolean,
+        val firstFrameSubmitted: Boolean,
+        val firstFrameOutputVerified: Boolean,
+        val rendererReady: Boolean,
+        val outputEvidenceLevel: String,
+        val surfaceWidth: Int,
+        val surfaceHeight: Int,
+        val frameAttempts: Int,
+        val startupStall: StartupStall?,
         val passOrder: List<String>,
         val gpuObjects: Map<String, Int>,
         val shaderLog: String,
@@ -480,16 +679,25 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
     fun diagnosticSnapshot(): DiagnosticSnapshot = DiagnosticSnapshot(
         generation = contextGeneration,
         readyStage = readyStage.name,
+        canRender = canRender,
+        firstFrameSubmitted = firstFrameSubmitted,
+        firstFrameOutputVerified = firstFrameOutputVerified,
+        rendererReady = rendererReady,
+        outputEvidenceLevel = outputEvidenceLevel.name,
+        surfaceWidth = surfaceWidth,
+        surfaceHeight = surfaceHeight,
+        frameAttempts = frameAttempts,
+        startupStall = startupStall,
         passOrder = passOrder.toList(),
         gpuObjects = res.liveObjectCounts(),
         shaderLog = res.shaderCompileLog.ifEmpty { "OK" },
-        glError = res.lastGlError(),
+        glError = lastSampledGlError,
         uniformBindingErrors = uniformBindingErrors.toList(),
         opticalParameters = scene.opticalConfig(),
         qualityLevel = quality.current.label,
         profiler = profiler.snapshot(),
         gpuCapabilities = cachedGpuCapabilities,
-        actualRendererPath = "TAB03_V2_GLES3",
+        actualRendererPath = if (firstFrameSubmitted) "TAB03_V2_GLES3" else "TAB03_V2_INITIALIZING",
     )
 
     fun meshStatistics(): Map<String, Any> = mapOf(
@@ -503,15 +711,35 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         "executed_passes" to passOrder.toList(),
         "context_generation" to contextGeneration,
         "ready_stage" to readyStage.name,
+        "can_render" to canRender,
+        "first_frame_submitted" to firstFrameSubmitted,
+        "first_frame_output_verified" to firstFrameOutputVerified,
+        "output_evidence_level" to outputEvidenceLevel.name,
+        "surface_size" to "${surfaceWidth}x${surfaceHeight}",
+        "frame_attempts" to frameAttempts,
+        "startup_stall" to (startupStall?.let {
+            mapOf("last_stage" to it.lastStage, "reason" to it.reason, "frame_attempts" to it.frameAttempts,
+                "executed_passes" to it.executedPasses, "gl_error" to it.glError)
+        } ?: "NONE"),
         "scene_fbo" to (depthFbo?.let { "RGBA8 + DEPTH_COMPONENT24 texture (${it.width}x${it.height}) complete=${it.complete}" } ?: "NONE"),
     )
 
     /** GL-thread-only: invalidate all handles; caller must queue this onto the GL thread. */
     fun release() {
-        readyStage = ReadyStage.NONE
+        readyStage = ReadyStage.RELEASED
         firstValidFrameDrawn = false
+        firstFrameOutputVerified = false
+        outputEvidenceLevel = OutputEvidenceLevel.NONE
+        allProgramsLinked = false
+        blockingInitError = false
         res.releaseAll()
         locCache.clear()
+    }
+
+    /** R06-A §04.5: safe degrade path used by the watchdog/GL-error handler. */
+    fun degradeToFailed(reason: String) {
+        blockingInitError = true
+        failInit(reason)
     }
 
     companion object {

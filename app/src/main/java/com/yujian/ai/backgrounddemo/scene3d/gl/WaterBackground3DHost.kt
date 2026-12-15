@@ -1,9 +1,12 @@
 package com.yujian.ai.backgrounddemo.scene3d.gl
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
+import android.os.Build
 import android.util.AttributeSet
+import android.view.PixelCopy
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
@@ -29,6 +32,25 @@ import javax.microedition.khronos.opengles.GL10
  * - edge-to-edge background layering under Compose UI (AndroidView in a Box, matched fillMaxSize)
  * - straightforward migration to standalone production view (no ViewModel dependency)
  */
+/**
+ * R06-A (C05): typed lifecycle events. Intermediate init states are NOT failures. Every event
+ * carries host/generation identity so the ViewModel can reject callbacks from destroyed hosts or
+ * stale EGL generations.
+ */
+enum class V2LifecycleEvent {
+    INITIALIZING, RESOURCES_READY, FIRST_FRAME_SUBMITTED, OUTPUT_VERIFIED, FAILED, RELEASED
+}
+
+data class V2ReadyEvent(
+    val event: V2LifecycleEvent,
+    val hostInstanceId: Long,
+    val contextGeneration: Int,
+    val surfaceGeneration: Int,
+    val sequence: Int,
+    val timestampNanos: Long,
+    val reason: String,
+)
+
 class WaterGLSurfaceView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
@@ -38,6 +60,11 @@ class WaterGLSurfaceView @JvmOverloads constructor(
     val renderer3d = WaterScene3DRenderer(scene3d)
     val profiler get() = renderer3d.profiler
     val quality get() = renderer3d.quality
+
+    /** Unique per-host identity + monotonic event sequence (R06-A C05). */
+    val hostInstanceId: Long = nextHostId()
+    private var eventSequence = 0
+    @Volatile private var destroyed = false
 
     /** B09: immutable diagnostic snapshot (never hand out the mutable scene/renderer to the UI thread). */
     data class HostSnapshot(
@@ -50,13 +77,8 @@ class WaterGLSurfaceView @JvmOverloads constructor(
         val diagnostic: WaterScene3DRenderer.DiagnosticSnapshot,
     )
 
-    /**
-     * TRANSITIONAL compatibility accessor for the current EvidenceZipExporterV2 signature,
-     * which still requires a live WaterScene3D reference. B09 forbids the UI thread from holding
-     * mutable scene state; R05-D (B13) replaces the exporter with the immutable [HostSnapshot]
-     * produced on the GL thread via [captureSnapshot], at which point this accessor is removed.
-     */
-    @Deprecated("Use captureSnapshot() immutable evidence; removed in R05-D")
+    /** TRANSITIONAL: kept only so legacy Screen compiles until R06-D (C10) rewrites the export path. */
+    @Deprecated("Use captureSnapshot(); R06-D removes this from the production export path")
     fun sceneSnapshot(): WaterScene3D = scene3d
 
     /** Called on the GL thread; returns an immutable copy safe to cross threads. */
@@ -77,57 +99,143 @@ class WaterGLSurfaceView @JvmOverloads constructor(
     @Volatile
     var seedEpoch: Int = 0
 
+    /** R06-A C05: typed event callback replaces the ambiguous (Boolean, String) ready callback. */
+    var onReadyEvent: ((V2ReadyEvent) -> Unit)? = null
+    /** Legacy bridge retained for existing callers; derived from typed events, not an init gate. */
     var onReady: ((Boolean, String) -> Unit)? = null
     var onFrameStats: ((Float, Boolean) -> Unit)? = null // cpuSubmitMs, firstValidFrame
     var onQuality: ((String) -> Unit)? = null
 
+    /** R06-A §04.4: optional surface-output verifier (e.g. PixelCopy) installed by the owner. */
+    var surfaceOutputVerifier: ((callback: (WaterScene3DRenderer.OutputEvidenceLevel) -> Unit) -> Unit)? = null
+
+    private val watchdogHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val watchdogRunnable = object : Runnable {
+        override fun run() {
+            if (destroyed) return
+            if (renderer3d.firstFrameOutputVerified || renderer3d.rendererReady) return
+            // 2s initial diagnostic budget (§04.5); records last stage/gen/FBO/attempts/passes/GL err.
+            renderer3d.checkStartupWatchdog(WATCHDOG_TIMEOUT_MS)
+            val stall = renderer3d.startupStall
+            if (stall != null) {
+                emitEvent(V2LifecycleEvent.FAILED, stall.reason)
+                onReady?.invoke(false, stall.reason)
+            } else {
+                watchdogHandler.postDelayed(this, WATCHDOG_POLL_MS)
+            }
+        }
+    }
+
+    private fun emitEvent(event: V2LifecycleEvent, reason: String) {
+        if (destroyed) return
+        val e = V2ReadyEvent(
+            event = event,
+            hostInstanceId = hostInstanceId,
+            contextGeneration = renderer3d.contextGeneration,
+            surfaceGeneration = surfaceGeneration,
+            sequence = ++eventSequence,
+            timestampNanos = System.nanoTime(),
+            reason = reason,
+        )
+        onReadyEvent?.invoke(e)
+    }
+
     private val glRenderer = object : Renderer {
         @Volatile
-        var sizeW = 1
+        var sizeW = 0
         @Volatile
-        var sizeH = 1
+        var sizeH = 0
 
         private var lastSeedEpoch = -1
         private var lastPresentNanos = 0L
+        private var lastVerifiedAttempt = -1
 
         override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-            // R05-B09: every EGL context creation re-inits; generation increments inside init().
+            // R06-A §04.3: context + size-INDEPENDENT init only; NO 1x1 FBO here.
             params.applyTo(scene3d)
-            renderer3d.init(sizeW, sizeH)
+            surfaceGeneration++
+            renderer3d.init()
+            renderer3d.armWatchdog()
             lastSeedEpoch = -1
-            val err = GLES30.glGetError()
-            val detail = "gen=${renderer3d.contextGeneration} shader=${if (renderer3d.ready) "OK" else "FAIL"} glError=0x${Integer.toHexString(err)}"
-            onReady?.invoke(renderer3d.ready, detail)
+            lastVerifiedAttempt = -1
+            watchdogHandler.removeCallbacks(watchdogRunnable)
+            watchdogHandler.postDelayed(watchdogRunnable, WATCHDOG_TIMEOUT_MS)
+            val e = GLES30.glGetError()
+            if (renderer3d.readyStage == WaterScene3DRenderer.ReadyStage.FAILED) {
+                emitEvent(V2LifecycleEvent.FAILED, "init failed at ${renderer3d.readyStage.name} gl=0x${Integer.toHexString(e)}")
+                onReady?.invoke(false, "init failed gl=0x${Integer.toHexString(e)}")
+            } else {
+                // RESOURCES_READY is an intermediate state, NOT an init failure (C05).
+                emitEvent(V2LifecycleEvent.INITIALIZING, "gen=${renderer3d.contextGeneration} resources initializing")
+            }
         }
 
         override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
-            sizeW = width.coerceAtLeast(1)
-            sizeH = height.coerceAtLeast(1)
-            if (renderer3d.ready) renderer3d.resize(sizeW, sizeH)
+            sizeW = width.coerceAtLeast(0)
+            sizeH = height.coerceAtLeast(0)
+            // R06-A §04.3: apply REAL size; never gated on rendererReady; no 1x1 placeholder.
+            renderer3d.resize(sizeW, sizeH)
+            if (renderer3d.canRender) {
+                emitEvent(V2LifecycleEvent.RESOURCES_READY, "surface=${sizeW}x${sizeH} gen=${renderer3d.contextGeneration}")
+            } else if (renderer3d.startupStall != null) {
+                emitEvent(V2LifecycleEvent.FAILED, renderer3d.startupStall?.reason ?: "surface FBO incomplete")
+            }
         }
 
         override fun onDrawFrame(gl: GL10?) {
-            if (!renderer3d.ready) return
+            // R06-A (C01): THE fix — gate on real resource conditions, not terminal ready.
+            if (!renderer3d.canRender) return
             val now = System.nanoTime()
             profiler.onUiFrame(now)
 
-            // B12: seed epoch actually reseeds the V2 scene clock/waves/bubbles (determinism contract).
+            // B12/C09: seed epoch actually reseeds the V2 scene on the GL thread.
             if (lastSeedEpoch != seedEpoch) {
                 lastSeedEpoch = seedEpoch
-                scene3d.clock.reset()
+                scene3d.reseed(sceneSeedForEpoch = seedEpoch)
             }
 
             val t = scene3d.clock.elapsedSeconds(now, true)
             renderer3d.render(t, sizeW, sizeH)
-            // B09: present is only claimed after the draw returned with no GL error.
-            renderer3d.markPresented()
-            if (renderer3d.readyStage == WaterScene3DRenderer.ReadyStage.RENDERER_READY && lastPresentNanos != 0L) {
+
+            if (renderer3d.firstFrameSubmitted && !renderer3d.firstFrameOutputVerified) {
+                emitEvent(V2LifecycleEvent.FIRST_FRAME_SUBMITTED, "draw submitted; awaiting surface-output verification")
+                onReady?.invoke(true, "first frame submitted gen=${renderer3d.contextGeneration}")
+                // R06-A §04.4: request a REAL surface-output check; if none installed, we do NOT
+                // claim OUTPUT_VERIFIED/GPU_OUTPUT_VERIFIED (honest: DRAW_SUBMITTED only).
+                surfaceOutputVerifier?.let { verifier ->
+                    val attempt = renderer3d.contextGeneration
+                    if (lastVerifiedAttempt != attempt) {
+                        lastVerifiedAttempt = attempt
+                        verifier { level ->
+                            queueEvent {
+                                renderer3d.markOutputVerified(level)
+                                if (renderer3d.firstFrameOutputVerified) {
+                                    emitEvent(V2LifecycleEvent.OUTPUT_VERIFIED, "level=${level.name}")
+                                    renderer3d.markPresented()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (renderer3d.rendererReady && lastPresentNanos != 0L) {
+                // NOTE: this is Renderer Loop Interval, NOT display present timing (C05 fix in R06-C).
                 profiler.onPresentComplete((now - lastPresentNanos) / 1_000_000f)
             }
             lastPresentNanos = now
             onQuality?.invoke(renderer3d.quality.current.label)
             onFrameStats?.invoke(renderer3d.lastCpuSubmitMs, renderer3d.firstValidFrameDrawn)
         }
+    }
+
+    @Volatile private var surfaceGeneration: Int = 0
+
+    companion object {
+        const val WATCHDOG_TIMEOUT_MS = 2000L
+        const val WATCHDOG_POLL_MS = 250L
+        private val hostIdGen = java.util.concurrent.atomic.AtomicLong(1)
+        private fun nextHostId(): Long = hostIdGen.getAndIncrement()
     }
 
     init {
@@ -141,11 +249,79 @@ class WaterGLSurfaceView @JvmOverloads constructor(
     }
 
     /**
+     * R06-A §06 black-screen guard: keep the GL surface transparent/invisible to the compositor until
+     * real output is verified, so the underlying V1/safe background stays visible during init and
+     * on failure. Only after SURFACE_OUTPUT_VERIFIED does the GL surface own the screen (then V1 suspends).
+     *
+     * SurfaceView has its own composition layer, so alpha alone is insufficient; we toggle visibility.
+     */
+    fun setOutputVisible(verified: Boolean) {
+        post {
+            visibility = if (verified) android.view.View.VISIBLE else android.view.View.INVISIBLE
+            // Request a redraw when the surface becomes visible again.
+            if (verified) requestRender()
+        }
+    }
+
+    /**
+     * R06-A §04.4 option A: install a real PixelCopy-based SURFACE_OUTPUT_VERIFIED verifier (API 26+).
+     * PixelCopy reads the CURRENT GLSurfaceView surface AFTER the frame was presented by the
+     * compositor — this is a genuine surface-output signal, NOT a CPU submit or an FBO readback.
+     * On API<26 or failure we do NOT fabricate a higher level; output stays DRAW_SUBMITTED.
+     */
+    fun installPixelCopyVerifier() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        surfaceOutputVerifier = { callback ->
+            val w = width.coerceAtLeast(1)
+            val h = height.coerceAtLeast(1)
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val handler = android.os.Handler(android.os.Looper.getMainLooper())
+            try {
+                PixelCopy.request(
+                    this, bmp,
+                    { result ->
+                        val level = if (result == PixelCopy.SUCCESS && bitmapHasContent(bmp)) {
+                            WaterScene3DRenderer.OutputEvidenceLevel.SURFACE_OUTPUT_VERIFIED
+                        } else {
+                            WaterScene3DRenderer.OutputEvidenceLevel.DRAW_SUBMITTED
+                        }
+                        callback(level)
+                    },
+                    handler,
+                )
+            } catch (t: Throwable) {
+                callback(WaterScene3DRenderer.OutputEvidenceLevel.DRAW_SUBMITTED)
+            }
+        }
+    }
+
+    /** Cheap liveness check: reject an all-black / all-transparent surface capture. */
+    private fun bitmapHasContent(bmp: Bitmap): Boolean {
+        val step = 16
+        var nonTrivial = 0
+        var sampled = 0
+        for (y in 0 until bmp.height step step) {
+            for (x in 0 until bmp.width step step) {
+                val c = bmp.getPixel(x, y)
+                sampled++
+                // Background clear is (0.34,0.83,0.94) cyan; any pixel far from pure black/transparent counts.
+                if ((c and 0x00FFFFFF) != 0) nonTrivial++
+            }
+        }
+        return sampled > 0 && nonTrivial * 4 >= sampled // at least ~25% non-black samples
+    }
+
+    /**
      * B09: never call GL deletes from the UI thread. Queue onto the GL thread; if the surface is
      * already gone (queueEvent may not run), the generation check in onSurfaceCreated guarantees a
      * fresh re-init and the resource manager is the sole owner of any surviving objects.
      */
     fun releaseResources() {
+        if (destroyed) return
+        destroyed = true
+        watchdogHandler.removeCallbacks(watchdogRunnable)
+        surfaceOutputVerifier = null
+        emitEvent(V2LifecycleEvent.RELEASED, "host released")
         queueEvent { renderer3d.release() }
     }
 }
@@ -161,6 +337,8 @@ fun WaterBackground3DHost(
     paused: Boolean = false,
     frozenTimeSeconds: Float? = null,
     seedEpoch: Int = 0,
+    outputVerified: Boolean = false,
+    onReadyEvent: ((V2ReadyEvent) -> Unit)? = null,
     onReady: ((Boolean, String) -> Unit)? = null,
     onFrameStats: ((Float, Boolean) -> Unit)? = null,
     onQuality: ((String) -> Unit)? = null,
@@ -190,10 +368,13 @@ fun WaterBackground3DHost(
         factory = { host.also(viewRef) },
         modifier = modifier,
         update = { view ->
+            view.onReadyEvent = onReadyEvent
             view.onReady = onReady
             view.onFrameStats = onFrameStats
             view.onQuality = onQuality
             view.seedEpoch = seedEpoch
+            view.installPixelCopyVerifier()
+            view.setOutputVisible(outputVerified)
             view.setSceneTimeFreeze(frozenTimeSeconds)
             view.params = params
             view.queueEvent {

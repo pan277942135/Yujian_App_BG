@@ -8,6 +8,8 @@ import com.yujian.ai.backgrounddemo.model.Water3DDebugMode
 import com.yujian.ai.backgrounddemo.model.EffectiveRenderer
 import com.yujian.ai.backgrounddemo.model.WaterRenderParameters
 import com.yujian.ai.backgrounddemo.scene3d.WaterSceneParams
+import com.yujian.ai.backgrounddemo.scene3d.gl.V2LifecycleEvent
+import com.yujian.ai.backgrounddemo.scene3d.gl.V2ReadyEvent
 import com.yujian.ai.backgrounddemo.model.WaterTabId
 import com.yujian.ai.backgrounddemo.telemetry.EvidenceExportResult
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,6 +48,16 @@ data class WaterLabUiState(
     val actualQualityLevel: String = "Q0",
     /** Seed epoch: increments whenever the seed actually changes, forcing V2 scene/wave/bubble reseed. */
     val v2SeedEpoch: Int = 0,
+    /** R06-A: last accepted lifecycle event identity (rejects stale/destroyed host callbacks). */
+    val v2HostInstanceId: Long = -1L,
+    val v2ContextGeneration: Int = -1,
+    val v2LifecycleStage: String = "NONE",
+    val v2SurfaceWidth: Int = 0,
+    val v2SurfaceHeight: Int = 0,
+    val v2StallReason: String? = null,
+    /** R06-A: true only after a real surface-output verification, drives V1 suspension/fallback. */
+    val v2OutputVerified: Boolean = false,
+    val v2RetryToken: Int = 0,
 ) {
     val activeParameters: WaterRenderParameters
         get() = parametersByTab[activeTab] ?: WaterRenderParameters.defaultsFor(activeTab)
@@ -110,7 +122,12 @@ class YujianBackgroundLabViewModel : ViewModel() {
                 v2DebugMode = Water3DDebugMode.NEUTRAL,
                 v2DriftEnabled = true,
                 v2Ready = false,
+                v2OutputVerified = false,
                 v2FirstFrameDrawn = false,
+                v2StallReason = null,
+                v2LifecycleStage = "NONE",
+                v2HostInstanceId = -1L,
+                v2ContextGeneration = -1,
                 actualQualityLevel = "Q0",
                 selectedRenderer = selected,
                 actualRenderer = selected,
@@ -179,7 +196,72 @@ class YujianBackgroundLabViewModel : ViewModel() {
         _uiState.update { it.copy(v2DriftEnabled = enabled) }
     }
 
-    /** B07: only a real first-frame-presented signal promotes V2 from INITIALIZING to ACTIVE. */
+    /**
+     * R06-A (C05): typed lifecycle event. Rejects callbacks from destroyed hosts (RELEASED received)
+     * or stale EGL generations, so an old host can never overwrite the current Tab state.
+     */
+    fun onV2LifecycleEvent(event: V2ReadyEvent) {
+        _uiState.update { state ->
+            if (state.v2HostInstanceId != -1L && event.hostInstanceId != state.v2HostInstanceId) {
+                return@update state // callback from a different/destroyed host — ignore
+            }
+            if (state.v2ContextGeneration > event.contextGeneration) {
+                return@update state // stale generation — ignore
+            }
+            when (event.event) {
+                V2LifecycleEvent.INITIALIZING -> state.copy(
+                    v2HostInstanceId = event.hostInstanceId,
+                    v2ContextGeneration = event.contextGeneration,
+                    v2LifecycleStage = event.event.name,
+                    v2OutputVerified = false,
+                    v2Ready = false,
+                    v2StallReason = null,
+                )
+                V2LifecycleEvent.RESOURCES_READY -> state.copy(
+                    v2HostInstanceId = event.hostInstanceId,
+                    v2ContextGeneration = event.contextGeneration,
+                    v2LifecycleStage = event.event.name,
+                    v2StallReason = null,
+                )
+                V2LifecycleEvent.FIRST_FRAME_SUBMITTED -> state.copy(
+                    v2HostInstanceId = event.hostInstanceId,
+                    v2ContextGeneration = event.contextGeneration,
+                    v2LifecycleStage = event.event.name,
+                    v2FirstFrameDrawn = true,
+                )
+                V2LifecycleEvent.OUTPUT_VERIFIED -> state.copy(
+                    v2HostInstanceId = event.hostInstanceId,
+                    v2ContextGeneration = event.contextGeneration,
+                    v2LifecycleStage = event.event.name,
+                    v2Ready = true,
+                    v2OutputVerified = true,
+                    v2StallReason = null,
+                    actualRenderer = EffectiveRenderer.TAB03_V2_ACTIVE,
+                    fallbackReason = null,
+                )
+                V2LifecycleEvent.FAILED -> state.copy(
+                    v2HostInstanceId = event.hostInstanceId,
+                    v2ContextGeneration = event.contextGeneration,
+                    v2LifecycleStage = event.event.name,
+                    v2Ready = false,
+                    v2OutputVerified = false,
+                    actualRenderer = if (state.selectedRenderer == EffectiveRenderer.TAB03_V2_INITIALIZING ||
+                        state.actualRenderer == EffectiveRenderer.TAB03_V2_ACTIVE)
+                        EffectiveRenderer.TAB03_V2_FALLBACK else state.actualRenderer,
+                    fallbackReason = event.reason.ifEmpty { "V2 初始化失败，已回退到兼容背景" },
+                    v2StallReason = event.reason,
+                )
+                V2LifecycleEvent.RELEASED -> state.copy(
+                    v2HostInstanceId = -1L,
+                    v2LifecycleStage = event.event.name,
+                    v2Ready = false,
+                    v2OutputVerified = false,
+                )
+            }
+        }
+    }
+
+    /** B07 legacy bridge; only a real output/frame signal promotes V2 to ACTIVE. */
     fun onV2Ready(ready: Boolean, detail: String) {
         _uiState.update { state ->
             val actual = when {
@@ -190,8 +272,28 @@ class YujianBackgroundLabViewModel : ViewModel() {
             }
             state.copy(
                 v2Ready = ready,
+                v2OutputVerified = ready,
                 actualRenderer = actual,
                 fallbackReason = if (ready) null else detail.ifEmpty { "V2 init failed; compatible fallback" },
+            )
+        }
+    }
+
+    /** R06-A §06: explicit user retry — never an automatic infinite loop. */
+    fun retryV2() {
+        _uiState.update { state ->
+            state.copy(
+                v2RetryToken = state.v2RetryToken + 1,
+                v2Ready = false,
+                v2OutputVerified = false,
+                v2StallReason = null,
+                v2FirstFrameDrawn = false,
+                v2HostInstanceId = -1L,
+                v2ContextGeneration = -1,
+                v2LifecycleStage = "NONE",
+                selectedRenderer = EffectiveRenderer.TAB03_V2_INITIALIZING,
+                actualRenderer = EffectiveRenderer.TAB03_V2_INITIALIZING,
+                fallbackReason = null,
             )
         }
     }

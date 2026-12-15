@@ -59,7 +59,9 @@ class WaterScene3D(
      * GPU reads water-surface base height from surface.baseHeight (no more hardcoded 4.0, B01).
      */
     val waveSpeedScale: Float = 1.0f
-    val waveSeedPhase: Float = 0f
+    /** R06-C (C09): seed phase is real state — a random seed actually shifts the wave field. */
+    var waveSeedPhase: Float = 0f
+        private set
     val waveBaseY: Float get() = surface.baseHeight
     fun waveVec4(index: Int): FloatArray {
         val w = surface.waves[index]
@@ -68,6 +70,42 @@ class WaterScene3D(
 
     /** Deterministic scene seed is shared by waves, floor and bubbles (R05-B12 seed contract). */
     var sceneSeed: Long = seed
+        private set
+
+    /**
+     * R06-C (C09): real seed ownership. epoch 0 restores the frozen default seed; any other epoch
+     * derives a distinct sceneSeed + wave phase, so fixed/随机 seed modes produce genuinely
+     * different wave/caustics/volume ingress and bubble distributions (not just a UI text change).
+     */
+    fun reseed(sceneSeedForEpoch: Int) {
+        sceneSeed = if (sceneSeedForEpoch == 0) seed
+        else seed xor (sceneSeedForEpoch.toLong() * 2_654_435_761L) // 0x9E3779B1 (32-bit golden ratio)
+        waveSeedPhase = if (sceneSeedForEpoch == 0) 0f
+        else ((sceneSeed ushr 33) and 0xFFFFL).toFloat() / 65535f * (2f * Math.PI.toFloat())
+        clock.reset()
+        camera.setDebugPose(0f, 0f)
+    }
+
+    /** Restore every mutable scene parameter to the frozen high-fidelity default (C09 Reset). */
+    fun resetToDefaults() {
+        reseed(0)
+        medium = WaterOpticalMedium.crystalCyan()
+        driftEnabled = true
+        driftAmplitude = 0.35f
+        driftFrequency = 0.08f
+        detailNormalStrength = 0.55f
+        fresnelStrength = 1.0f
+        refractionStrength = 0.65f
+        specularStrength = 0.85f
+        causticsStrength = 0.80f
+        causticsFrequency = 0.85f
+        lightIntensity = 1.0f
+        volumetricEnabled = true
+        volumetricStrength = 0.7f
+        volumetricSteps = 8
+        bubbleDensity = 20f
+        bubblesEnabled = true
+    }
 
     fun opticalConfig(): Map<String, Any> = mapOf(
         "detail_normal" to detailNormalStrength,

@@ -1,0 +1,90 @@
+{
+  "goal_id": "YUJIAN_GLOBAL_WATER_BACKGROUND_3D_V2_0_GOAL_V1_0",
+  "task_id": "WATER_WORLD_BACKGROUND_3D_V2_ROUND06_FINAL_CLOSURE",
+  "repository": "pan277942135/Yujian_App_BG",
+  "branch": "codex/global-water-background-3d-v2",
+  "frozen_baseline_sha": "780f3a5ecbd3492ff912cecc1852e23b3fd5ced6",
+  "frozen_baseline_ci": {
+    "run_id": "49313457634",
+    "status": "SUCCESS",
+    "unit_test_count": 111,
+    "apk_sha256": "82a603d9c17b4208a2cdd830dc5beb5f6a806030126e653f43cc1a8b4a92991a"
+  },
+  "head_verification": {
+    "local_head": "780f3a5ecbd3492ff912cecc1852e23b3fd5ced6",
+    "remote_head": "780f3a5ecbd3492ff912cecc1852e23b3fd5ced6",
+    "left_right_divergence": "0 0",
+    "new_commits_to_reuse": "NONE",
+    "verified_at": "2026-12-15T08:00:00+08:00",
+    "method": "git fetch origin <branch> + git rev-parse + git rev-list --left-right --count"
+  },
+  "master_asset": {
+    "path": "app/src/main/assets/global_water_v1/master/global_water_background_v2_1_master.png",
+    "expected_sha256": "96fc73374a5cb0f4a704631e381d6bc1e4f443c4d4257b67c46c4f0083f53bea",
+    "actual_sha256": "96fc73374a5cb0f4a704631e381d6bc1e4f443c4d4257b67c46c4f0083f53bea",
+    "bytes": 1454654,
+    "verified_locally": true,
+    "byte_modified": false
+  },
+  "device_evidence": {
+    "evidence_zip": "Yujian_Background_Demo_V2.0_Evidence_20261215_075219.zip",
+    "screenshot": "327974.jpg",
+    "original_attachment_received_locally": false,
+    "note": "原始附件未在本沙箱收到；本轮使用任务 §01 冻结证据摘要作为修复基准，未在本地重新核验 zip/jpg 原始字节。",
+    "device": "HUAWEI CMS-AL20 / API36",
+    "gpu": "Maleoon 935",
+    "gles": "OpenGL ES 3.2",
+    "glsl": "ES 3.20",
+    "source_sha": "780f3a5ecbd3492ff912cecc1852e23b3fd5ced6",
+    "build_id": "49313457634",
+    "context_generation": 2,
+    "resource_init_ms": 114,
+    "shader_programs": 7,
+    "surface_vertices": 4225,
+    "floor_vertices": 2401,
+    "scene_fbo": "1280x2832",
+    "scene_depth": "DEPTH_COMPONENT24",
+    "fbo_status": "Complete",
+    "ready_stage": "FRAMEBUFFERS_READY",
+    "executed_passes": [],
+    "first_valid_frame": false,
+    "v2_perf_samples": 0,
+    "standard_screenshots": "0/15",
+    "ui": "背景全黑，一直初始化中",
+    "hud": "AGSL_TAB03_FULL"
+  },
+  "runtime_environment": {
+    "gpu_available": false,
+    "android_emulator": false,
+    "kvm": false,
+    "adb": false,
+    "android_sdk": "/opt/android-sdk (platforms android-36/36.1)",
+    "jdk": "21.0.13 (Temurin)",
+    "capability": "可编译 / 单测 / lint / assembleDebug；不可执行 GPU Runtime / Instrumentation 真机验证",
+    "gpu_runtime_verdict": "GPU_RUNTIME_VERIFICATION_PENDING"
+  },
+  "frozen_assets": {
+    "gles3_renderer": "kept",
+    "water_scene_3d_and_camera": "kept",
+    "surface_mesh": "64x64 kept",
+    "floor_mesh": "48x48 kept",
+    "real_depth_texture": "kept",
+    "independent_wireframe_vao": "kept",
+    "vec3_uniform_count_1": "kept",
+    "distance_scattering_integral": "kept",
+    "tab01_tab02_tab03_v1": "kept",
+    "software_tests_111": "kept",
+    "ci_signing_exact_head": "kept"
+  },
+  "prohibitions_acknowledged": [
+    "no new Goal",
+    "no force push / remote history rewrite",
+    "no unauthorized Main modification",
+    "no other repository modification",
+    "no closing defects via report strings/comments",
+    "no false PASS without evidence",
+    "no 1x1 FBO misattribution for this failure",
+    "no interpreting 114ms as valid first-frame",
+    "no interpreting old AGSL 85 FPS as V2 performance"
+  ]
+}

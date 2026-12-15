@@ -97,21 +97,30 @@ fun YujianBackgroundLabScreen(
                 viewportHeight = h
                 viewportDensity = d
             },
-            // B07: suspend the V1 renderer completely once V2 owns the screen.
+            // R06-A §06: suspend V1 ONLY after V2 has a real verified output and actually owns the
+            // screen — never merely because V2 was selected. On V2 FAILED, V1 stays visible (fallback).
             suspended = state.activeTab == WaterTabId.TAB03 &&
                 state.tab03Version == Tab03Version.V2 &&
-                !state.compareOriginalMaster,
+                !state.compareOriginalMaster &&
+                state.v2OutputVerified &&
+                state.actualRenderer == com.yujian.ai.backgrounddemo.model.EffectiveRenderer.TAB03_V2_ACTIVE,
             modifier = Modifier.fillMaxSize(),
         )
 
         // V2.0 real 3D water world (Tab03 only). GLSurfaceView over the 2D host; only instantiated
         // when the user selects V2, so Tab01/Tab02 and all legacy tests are untouched.
+        // R06-A: on V2 FAILED we UNMOUNT the GL surface (its opaque layer would otherwise cover V1),
+        // restoring the V1 fallback background; the user retries explicitly (no infinite auto-retry).
+        val v2Failed = state.actualRenderer == com.yujian.ai.backgrounddemo.model.EffectiveRenderer.TAB03_V2_FALLBACK &&
+            state.v2LifecycleStage == "FAILED"
         if (state.activeTab == WaterTabId.TAB03 &&
             state.tab03Version == Tab03Version.V2 &&
-            !state.compareOriginalMaster
+            !state.compareOriginalMaster &&
+            !v2Failed
         ) {
             WaterBackground3DHost(
                 modifier = Modifier.fillMaxSize(),
+                outputVerified = state.v2OutputVerified,
                 debugMode = when (state.v2DebugMode) {
                     com.yujian.ai.backgrounddemo.model.Water3DDebugMode.NEUTRAL -> DebugMode.NEUTRAL
                     com.yujian.ai.backgrounddemo.model.Water3DDebugMode.DEPTH -> DebugMode.DEPTH
@@ -129,11 +138,52 @@ fun YujianBackgroundLabScreen(
                 ),
                 paused = !state.activeParameters.motionEnabled,
                 seedEpoch = state.v2SeedEpoch,
+                onReadyEvent = { event -> viewModel.onV2LifecycleEvent(event) },
                 onReady = { ready, detail -> viewModel.onV2Ready(ready, detail) },
                 onFrameStats = { cpu, first -> viewModel.onV2FrameStats(cpu, first) },
                 onQuality = { level -> viewModel.onV2Quality(level) },
                 viewRef = { v2Host = it },
             )
+        }
+
+        // R06-A §06: user-visible failure + explicit retry (never an infinite automatic retry).
+        if (v2Failed) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xDDB32626),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp)
+                    .clickable { viewModel.retryV2() }
+                    .testTag("v2_failure_retry"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = "V2 三维背景初始化失败，已恢复兼容背景",
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    state.v2StallReason?.let { reason ->
+                        Text(
+                            text = reason,
+                            color = Color(0xFFFFCDD2),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 3,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    Text(
+                        text = "点击重试 V2",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
         }
 
         // Top floating tab selector + telemetry pill (leaves central ~60% clean!)
