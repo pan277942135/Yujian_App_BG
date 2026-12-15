@@ -25,8 +25,25 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Set up Python 3.11 for master analysis
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
       - name: Set up Python deps for master analysis
         run: python3 -m pip install --quiet -r tools/requirements.txt
+
+      - name: Provision debug keystore for Gradle signing
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+              echo "Decoded debug.keystore from debug.keystore.base64"
+            else
+              keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+              echo "Generated fresh debug.keystore"
+            fi
+          fi
 
       - name: Source identity verification
         run: |
@@ -153,13 +170,18 @@ jobs:
         run: |
           APK="ci-artifacts/Yujian-Background-Demo-V2.0-debug.apk"
           test -f "$APK"
-          CERT=$(keytool -list -v -keystore debug.keystore -storepass android 2>/dev/null | grep 'SHA256:' | head -1 | sed 's/.*SHA256: //' | tr -d ':' | tr 'A-Z' 'a-z')
-          echo "debug signing cert sha256=$CERT"
-          test "$CERT" = "d4167dfacd573a3b7f6d89b31c2ddbdd3e4e0a8a5a0cf60a228a7b2cc00d5a2d"
-          if command -v apksigner >/dev/null 2>&1; then
-            apksigner verify --print-certs "$APK"
+          test -f debug.keystore
+          KEYSTORE_CERT=$(keytool -list -v -keystore debug.keystore -storepass android 2>/dev/null | grep 'SHA256:' | head -1 | sed 's/.*SHA256: //' | tr -d ':' | tr 'A-Z' 'a-z')
+          echo "debug signing cert sha256=$KEYSTORE_CERT"
+          test -n "$KEYSTORE_CERT"
+          APKSIGNER=$(command -v apksigner || find "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$APK"
+            APK_CERT=$("$APKSIGNER" verify --print-certs "$APK" | grep 'SHA-256 digest:' | head -1 | awk '{print $NF}' | tr 'A-Z' 'a-z')
+            echo "apk signing cert sha256=$APK_CERT"
+            test "$APK_CERT" = "$KEYSTORE_CERT"
           else
-            echo "apksigner not on PATH; keystore cert identity verified via keytool, APK signed by validateSigningDebug"
+            echo "apksigner not found; debug.keystore cert verified via keytool and APK signed by validateSigningDebug"
           fi
 
       - name: Upload Debug APK

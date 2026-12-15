@@ -211,13 +211,20 @@ fun LabControlSheet(
                         }
                         if (state.tab03Version == Tab03Version.V2) {
                             Text(
-                                text = if (state.v2Ready) {
-                                    "GLES3 3D · READY · CPU ${String.format(Locale.US, "%.2f", state.v2CpuSubmitMs)}ms"
-                                } else {
-                                    "GLES3 3D · 初始化中…"
+                                text = when (state.v2FirstFrameState) {
+                                    com.yujian.ai.backgrounddemo.scene3d.gl.V2FirstFrameState.SURFACE_OUTPUT_VERIFIED ->
+                                        "GLES3 3D · VERIFIED · CPU ${String.format(Locale.US, "%.2f", state.v2CpuSubmitMs)}ms"
+                                    com.yujian.ai.backgrounddemo.scene3d.gl.V2FirstFrameState.FAILED ->
+                                        "GLES3 3D · FAILED (${state.v2StallReason ?: "已恢复兼容背景"})"
+                                    else ->
+                                        "GLES3 3D · ${state.v2FirstFrameState.name}"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (state.v2Ready) Color(0xFF00796B) else Color(0xFFB07119),
+                                color = when (state.v2FirstFrameState) {
+                                    com.yujian.ai.backgrounddemo.scene3d.gl.V2FirstFrameState.SURFACE_OUTPUT_VERIFIED -> Color(0xFF00796B)
+                                    com.yujian.ai.backgrounddemo.scene3d.gl.V2FirstFrameState.FAILED -> Color(0xFFB32626)
+                                    else -> Color(0xFFB07119)
+                                },
                             )
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -324,12 +331,18 @@ fun LabControlSheet(
                             ) { Text("恢复高保真默认参数") }
                             Button(
                                 onClick = onExportV2Evidence,
+                                enabled = !state.evidenceCaptureInProgress,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 44.dp)
                                     .testTag("v2_export_evidence_button"),
                                 shape = RoundedCornerShape(14.dp),
-                            ) { Text("EXPORT V2.0 EVIDENCE") }
+                            ) {
+                                Text(
+                                    if (state.evidenceCaptureInProgress) "CAPTURING 15 SHOTS & EXPORTING…"
+                                    else "EXPORT V2.0 EVIDENCE",
+                                )
+                            }
                         }
                     }
 

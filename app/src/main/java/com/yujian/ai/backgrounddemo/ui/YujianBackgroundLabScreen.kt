@@ -1,6 +1,7 @@
 package com.yujian.ai.backgrounddemo.ui
 
 import android.content.Intent
+import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -35,16 +36,19 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -55,21 +59,24 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
-import androidx.compose.runtime.rememberCoroutineScope
 import com.example.BuildConfig
 import com.example.R
 import com.yujian.ai.backgrounddemo.assets.GlobalWaterAssetRepository
 import com.yujian.ai.backgrounddemo.assets.GlobalWaterSceneAssets
-import com.yujian.ai.backgrounddemo.model.StaticBackgroundMode
+import com.yujian.ai.backgrounddemo.model.EffectiveRenderer
 import com.yujian.ai.backgrounddemo.model.Tab03Version
+import com.yujian.ai.backgrounddemo.model.Water3DDebugMode
 import com.yujian.ai.backgrounddemo.model.WaterTabId
-import com.yujian.ai.backgrounddemo.model.SeedMode
+import com.yujian.ai.backgrounddemo.scene3d.gl.SurfaceOutputImageValidator
 import com.yujian.ai.backgrounddemo.scene3d.gl.WaterBackground3DHost
 import com.yujian.ai.backgrounddemo.scene3d.gl.WaterGLSurfaceView
 import com.yujian.ai.backgrounddemo.scene3d.gl.WaterScene3DRenderer.DebugMode
+import com.yujian.ai.backgrounddemo.telemetry.EvidenceCaptureController
 import com.yujian.ai.backgrounddemo.telemetry.EvidenceZipExporter
 import com.yujian.ai.backgrounddemo.telemetry.EvidenceZipExporterV2
+import com.yujian.ai.backgrounddemo.telemetry.V2EvidenceExportCoordinator
 import com.yujian.ai.backgrounddemo.telemetry.WaterLabTelemetryRecorder
 import java.util.Locale
 
@@ -80,6 +87,7 @@ fun YujianBackgroundLabScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val rootView = LocalView.current
     val telemetryRecorder = remember { WaterLabTelemetryRecorder() }
     var loadedAssets by remember { mutableStateOf<GlobalWaterSceneAssets?>(null) }
     var viewportWidth by remember { mutableIntStateOf(1080) }
@@ -88,10 +96,6 @@ fun YujianBackgroundLabScreen(
     var v2Host by remember { mutableStateOf<WaterGLSurfaceView?>(null) }
     val exportScope = rememberCoroutineScope()
 
-    // R06-E §03: once V2 first frame is verified and owns the screen, the V1 static background is
-    // fully UNMOUNTED (not merely suspended) so it cannot participate in composition, and its cached
-    // Clean Plate / master Bitmap + AGSL programs are released. In STATIC_BACKGROUND_DISABLED mode
-    // V1 is never mounted at all, so V2 alone must render every layer.
     LaunchedEffect(state.v1HostAllowed) {
         if (!state.v1HostAllowed) {
             loadedAssets = null
@@ -100,77 +104,74 @@ fun YujianBackgroundLabScreen(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        // Full-bleed edge-to-edge water background renderer (V1 path: Tab01/Tab02/Tab03-V1).
-        // R06-E §01/§02: mounted ONLY for the contractually allowed V1 roles. Never behind V2.
-        if (state.v1HostAllowed) {
-        WaterBackgroundHost(
-            activeTab = state.activeTab,
-            parameters = state.activeParameters,
-            seedMode = state.seedMode,
-            compareOriginalMaster = state.compareOriginalMaster,
-            resetEpoch = state.resetEpoch,
-            telemetryRecorder = telemetryRecorder,
-            onAssetsReady = { loadedAssets = it },
-            onTelemetrySnapshot = { viewModel.onTelemetryUpdated(it) },
-            onViewportChanged = { w, h, d ->
-                viewportWidth = w
-                viewportHeight = h
-                viewportDensity = d
-            },
-            // R06-A §06: suspend V1 ONLY after V2 has a real verified output and actually owns the
-            // screen — never merely because V2 was selected. On V2 FAILED, V1 stays visible (fallback).
-            // R06-E: once v1HostAllowed is false this host is unmounted entirely; the flag remains
-            // true wherever the host is still mounted (startup guard/fallback), so V1 keeps animating
-            // in exactly those allowed roles and never runs a redundant loop.
-            suspended = state.activeTab == WaterTabId.TAB03 &&
-                state.tab03Version == Tab03Version.V2 &&
-                !state.compareOriginalMaster &&
-                state.v2OutputVerified &&
-                state.actualRenderer == com.yujian.ai.backgrounddemo.model.EffectiveRenderer.TAB03_V2_ACTIVE,
-            modifier = Modifier.fillMaxSize(),
-        )
-        }
-
-        // V2.0 real 3D water world (Tab03 only). GLSurfaceView over the 2D host; only instantiated
-        // when the user selects V2, so Tab01/Tab02 and all legacy tests are untouched.
-        // R06-A: on V2 FAILED we UNMOUNT the GL surface (its opaque layer would otherwise cover V1),
-        // restoring the V1 fallback background; the user retries explicitly (no infinite auto-retry).
-        val v2Failed = state.actualRenderer == com.yujian.ai.backgrounddemo.model.EffectiveRenderer.TAB03_V2_FALLBACK &&
+        // V2.0 real 3D water world (Tab03 only). Placed BEFORE V1 in Compose layer order so V1 covers
+        // the window cleanly during STARTUP_PROTECTION_V1 while keeping GLSurfaceView VISIBLE so its
+        // SurfaceHolder initializes and PixelCopy verifies the real output before V1 unmounts.
+        val v2Failed = state.actualRenderer == EffectiveRenderer.TAB03_V2_FALLBACK &&
             state.v2LifecycleStage == "FAILED"
         if (state.activeTab == WaterTabId.TAB03 &&
             state.tab03Version == Tab03Version.V2 &&
             !state.compareOriginalMaster &&
             !v2Failed
         ) {
-            WaterBackground3DHost(
-                modifier = Modifier.fillMaxSize(),
-                outputVerified = state.v2OutputVerified,
-                debugMode = when (state.v2DebugMode) {
-                    com.yujian.ai.backgrounddemo.model.Water3DDebugMode.NEUTRAL -> DebugMode.NEUTRAL
-                    com.yujian.ai.backgrounddemo.model.Water3DDebugMode.DEPTH -> DebugMode.DEPTH
-                    com.yujian.ai.backgrounddemo.model.Water3DDebugMode.NORMAL -> DebugMode.NORMAL
-                    com.yujian.ai.backgrounddemo.model.Water3DDebugMode.WIREFRAME -> DebugMode.WIREFRAME
-                    com.yujian.ai.backgrounddemo.model.Water3DDebugMode.CAUSTICS_ONLY -> DebugMode.CAUSTICS_ONLY
-                    com.yujian.ai.backgrounddemo.model.Water3DDebugMode.OPTICS_ONLY -> DebugMode.OPTICS_ONLY
-                },
-                params = state.v2SceneParams.copy(
-                    driftEnabled = state.v2DriftEnabled,
-                    // Shared transport switches (V1 controls) also gate the V2 scene.
-                    volumetricEnabled = state.v2SceneParams.volumetricEnabled && state.activeParameters.sunlightEnabled,
-                    bubblesEnabled = state.v2SceneParams.bubblesEnabled && state.activeParameters.bubblesEnabled,
-                    bubbleDensity = state.activeParameters.bubbleDensity,
-                ),
-                paused = !state.activeParameters.motionEnabled,
-                seedEpoch = state.v2SeedEpoch,
+            key(state.v2RetryToken) {
+                WaterBackground3DHost(
+                    modifier = Modifier.fillMaxSize(),
+                    outputVerified = state.v2OutputVerified,
+                    debugMode = when (state.v2DebugMode) {
+                        Water3DDebugMode.NEUTRAL -> DebugMode.NEUTRAL
+                        Water3DDebugMode.DEPTH -> DebugMode.DEPTH
+                        Water3DDebugMode.NORMAL -> DebugMode.NORMAL
+                        Water3DDebugMode.WIREFRAME -> DebugMode.WIREFRAME
+                        Water3DDebugMode.CAUSTICS_ONLY -> DebugMode.CAUSTICS_ONLY
+                        Water3DDebugMode.OPTICS_ONLY -> DebugMode.OPTICS_ONLY
+                        Water3DDebugMode.VOLUME_LIGHT_ONLY -> DebugMode.VOLUME_LIGHT_ONLY
+                    },
+                    params = state.v2SceneParams.copy(
+                        driftEnabled = state.v2DriftEnabled,
+                        volumetricEnabled = state.v2SceneParams.volumetricEnabled && state.activeParameters.sunlightEnabled,
+                        bubblesEnabled = state.v2SceneParams.bubblesEnabled && state.activeParameters.bubblesEnabled,
+                        bubbleDensity = state.activeParameters.bubbleDensity,
+                    ),
+                    paused = !state.activeParameters.motionEnabled,
+                    seedEpoch = state.v2SeedEpoch,
+                    resetEpoch = state.resetEpoch,
+                    onReadyEvent = { event -> viewModel.onV2LifecycleEvent(event) },
+                    onReady = { ready, detail -> viewModel.onV2Ready(ready, detail) },
+                    onFrameStats = { cpu, first -> viewModel.onV2FrameStats(cpu, first) },
+                    onQuality = { level -> viewModel.onV2Quality(level) },
+                    viewRef = { v2Host = it },
+                    onHostDisposed = { disposed -> if (v2Host === disposed) v2Host = null },
+                    staticBackgroundMode = state.staticBackgroundMode.code,
+                    staticBackgroundParticipation = state.staticBackgroundParticipation.code,
+                    v1HostMounted = state.v1HostAllowed,
+                )
+            }
+        }
+
+        // Full-bleed water background renderer (V1 path: Tab01/Tab02/Tab03-V1/startup guard/fallback/master).
+        // Unmounted completely once V2 SURFACE_OUTPUT_VERIFIED owns the screen or in STATIC_BACKGROUND_DISABLED.
+        if (state.v1HostAllowed) {
+            WaterBackgroundHost(
+                activeTab = state.activeTab,
+                parameters = state.activeParameters,
+                seedMode = state.seedMode,
+                compareOriginalMaster = state.compareOriginalMaster,
                 resetEpoch = state.resetEpoch,
-                onReadyEvent = { event -> viewModel.onV2LifecycleEvent(event) },
-                onReady = { ready, detail -> viewModel.onV2Ready(ready, detail) },
-                onFrameStats = { cpu, first -> viewModel.onV2FrameStats(cpu, first) },
-                onQuality = { level -> viewModel.onV2Quality(level) },
-                viewRef = { v2Host = it },
-                staticBackgroundMode = state.staticBackgroundMode.code,
-                staticBackgroundParticipation = state.staticBackgroundParticipation.code,
-                v1HostMounted = state.v1HostAllowed,
+                telemetryRecorder = telemetryRecorder,
+                onAssetsReady = { loadedAssets = it },
+                onTelemetrySnapshot = { viewModel.onTelemetryUpdated(it) },
+                onViewportChanged = { w, h, d ->
+                    viewportWidth = w
+                    viewportHeight = h
+                    viewportDensity = d
+                },
+                suspended = state.activeTab == WaterTabId.TAB03 &&
+                    state.tab03Version == Tab03Version.V2 &&
+                    !state.compareOriginalMaster &&
+                    state.v2OutputVerified &&
+                    state.actualRenderer == EffectiveRenderer.TAB03_V2_ACTIVE,
+                modifier = Modifier.fillMaxSize(),
             )
         }
 
@@ -265,6 +266,7 @@ fun YujianBackgroundLabScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(
                         selected = state.compareOriginalMaster,
+                        enabled = state.compareMasterAllowed,
                         onClick = { viewModel.toggleCompareOriginalMaster() },
                         label = {
                             Text(
@@ -378,26 +380,108 @@ fun YujianBackgroundLabScreen(
                     onV2SceneParamChange = { viewModel.updateV2SceneParams(it) },
                     onV2ResetScene = { viewModel.resetV2SceneParams() },
                     onExportV2Evidence = {
-                        // C10: no mutable scene/renderer/profiler/quality crosses to export. The GL
-                        // thread builds ONE immutable snapshot; PNG/ZIP IO runs on Dispatchers.IO.
-                        // C11-A: a failed/not-ready V2 still exports truthful diagnostic evidence.
-                        val host = v2Host
-                        if (host == null) {
-                            viewModel.onEvidenceExported(null, "V2 视图尚未创建，无法导出诊断快照")
-                        } else {
-                            host.captureEvidenceAsync { snap ->
-                                exportScope.launch(Dispatchers.IO) {
-                                    runCatching {
-                                        val result = EvidenceZipExporterV2.exportImmutable(
+                        if (!state.evidenceCaptureInProgress) {
+                            viewModel.setEvidenceCaptureInProgress(true)
+                            exportScope.launch(Dispatchers.Default) {
+                                try {
+                                    val saved = viewModel.snapshotUserStateForCapture()
+                                    val capturer = object : EvidenceCaptureController.FrameCapturer {
+                                        override fun saveUserState() = Unit
+
+                                        override fun applyMode(
+                                            spec: EvidenceCaptureController.ShotSpec,
+                                            onValidFrame: () -> Unit,
+                                        ) {
+                                            if (V2EvidenceExportCoordinator.isV1OrMasterShot(spec.name)) {
+                                                viewModel.applyV1CaptureMode(spec.name)
+                                                runBlocking { V2EvidenceExportCoordinator.awaitUiFrame() }
+                                            } else {
+                                                viewModel.switchToTab03V2ForCapture(saved.staticBackgroundMode)
+                                                runBlocking { V2EvidenceExportCoordinator.awaitLiveGlHost { v2Host } }
+                                            }
+                                            onValidFrame()
+                                        }
+
+                                        override fun captureCurrentFrame(spec: EvidenceCaptureController.ShotSpec): ByteArray? =
+                                            captureCurrentFrameWithMetadata(spec).png
+
+                                        override fun captureCurrentFrameWithMetadata(
+                                            spec: EvidenceCaptureController.ShotSpec,
+                                        ): EvidenceCaptureController.CapturedFrame {
+                                            return if (V2EvidenceExportCoordinator.isV1OrMasterShot(spec.name)) {
+                                                V2EvidenceExportCoordinator.captureV1WindowFrame(rootView, spec)
+                                            } else {
+                                                V2EvidenceExportCoordinator.captureV2ModeShotBlocking(v2Host, spec)
+                                            }
+                                        }
+
+                                        override fun restoreUserState() {
+                                            runBlocking {
+                                                V2EvidenceExportCoordinator.endHostCaptureSession(v2Host)
+                                            }
+                                            viewModel.restoreUserStateAfterCapture(saved)
+                                        }
+
+                                        override fun abort() {
+                                            restoreUserState()
+                                        }
+                                    }
+
+                                    val controller = EvidenceCaptureController(
+                                        capturer = capturer,
+                                        imageValidator = { spec, png, meta ->
+                                            val renderMeta = meta?.takeIf { it.hostInstanceId > 0L }?.let {
+                                                SurfaceOutputImageValidator.RenderMetadata(
+                                                    hostInstanceId = it.hostInstanceId,
+                                                    contextGeneration = it.contextGeneration,
+                                                    surfaceGeneration = it.surfaceGeneration,
+                                                    frameId = it.frameId,
+                                                    executedPasses = it.executedPasses,
+                                                )
+                                            }
+                                            SurfaceOutputImageValidator.validatePngBytes(
+                                                pngBytes = png,
+                                                metadata = renderMeta,
+                                                profile = SurfaceOutputImageValidator.profileForShot(spec.name),
+                                            )
+                                        },
+                                    )
+                                    val shotResults = controller.runAll(
+                                        onValidFrameWait = { spec, cb ->
+                                            var ready = false
+                                            capturer.applyMode(spec) {
+                                                ready = if (V2EvidenceExportCoordinator.isV1OrMasterShot(spec.name)) {
+                                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && rootView.isAttachedToWindow
+                                                } else {
+                                                    v2Host?.hasLiveGlSurface() == true
+                                                }
+                                            }
+                                            cb(ready)
+                                        },
+                                        onProgress = { _, _ -> },
+                                    )
+                                    val manifest = controller.toManifest(shotResults)
+                                    val capturedPngs = controller.capturedBytes(shotResults)
+                                    val snap = V2EvidenceExportCoordinator.captureRuntimeSnapshot(
+                                        host = v2Host,
+                                        uiState = viewModel.uiState.value,
+                                        capturedPngs = capturedPngs,
+                                        captureManifest = manifest,
+                                    )
+                                    val result = withContext(Dispatchers.IO) {
+                                        EvidenceZipExporterV2.exportImmutable(
                                             context = context,
                                             recorder = telemetryRecorder,
                                             snapshot = snap,
                                         )
-                                        withContext(Dispatchers.Main) {
-                                            viewModel.onEvidenceExported(
-                                                null,
-                                                "已导出 V2 Evidence: ${result.zipFile.name} (${result.entryCount} 条目, ${result.byteSize / 1024} KiB)",
-                                            )
+                                    }
+                                    val capturedCount = shotResults.count { it.status == "CAPTURED" }
+                                    withContext(Dispatchers.Main) {
+                                        viewModel.onEvidenceExported(
+                                            null,
+                                            "已导出 V2 Evidence: ${result.zipFile.name} (截图 $capturedCount/${shotResults.size}, ${result.entryCount} 条目, ${result.byteSize / 1024} KiB)",
+                                        )
+                                        runCatching {
                                             val uri = FileProvider.getUriForFile(
                                                 context, "${BuildConfig.APPLICATION_ID}.fileprovider", result.zipFile,
                                             )
@@ -411,12 +495,14 @@ fun YujianBackgroundLabScreen(
                                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                                             )
                                         }
-                                    }.onFailure { err ->
-                                        withContext(Dispatchers.Main) {
-                                            telemetryRecorder.recordError("V2 Evidence export failed: ${err.message}")
-                                            viewModel.onEvidenceExported(null, "V2 导出失败: ${err.message}")
-                                        }
                                     }
+                                } catch (err: Throwable) {
+                                    telemetryRecorder.recordError("V2 Evidence export failed: ${err.message}")
+                                    withContext(Dispatchers.Main) {
+                                        viewModel.onEvidenceExported(null, "V2 导出失败: ${err.message}")
+                                    }
+                                } finally {
+                                    viewModel.setEvidenceCaptureInProgress(false)
                                 }
                             }
                         }

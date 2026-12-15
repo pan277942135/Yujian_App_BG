@@ -38,6 +38,7 @@ data class EvidenceRuntimeSnapshot(
     val independentLayerReport: Map<String, Any> = emptyMap(),
     val textureSourceReport: Map<String, Any> = emptyMap(),
     val independentCaptureShot: String = "05_TAB03_V2_DEFAULT",
+    val hostInstanceId: Long = -1L,
 ) {
     /** Validate all captured PNGs are real PNG bytes (magic). Never trust extension alone. */
     fun validatePngs(): Map<String, Boolean> = capturedPngs.mapValues { (_, bytes) ->

@@ -25,7 +25,7 @@ import com.yujian.ai.backgrounddemo.scene3d.telemetry.WaterFrameProfiler
 class WaterScene3DRenderer(val scene: WaterScene3D) {
 
     enum class DebugMode(val code: Int) {
-        NEUTRAL(0), DEPTH(1), NORMAL(2), WIREFRAME(3), CAUSTICS_ONLY(4), OPTICS_ONLY(5);
+        NEUTRAL(0), DEPTH(1), NORMAL(2), WIREFRAME(3), CAUSTICS_ONLY(4), OPTICS_ONLY(5), VOLUME_LIGHT_ONLY(6);
         companion object { fun from(code: Int) = entries.find { it.code == code } ?: NEUTRAL }
     }
 
@@ -37,8 +37,8 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
      */
     enum class ReadyStage {
         NONE, CONTEXT_READY, SHADERS_READY, GEOMETRY_READY, WAITING_SURFACE_SIZE,
-        FRAMEBUFFERS_READY, FIRST_VALID_FRAME_SUBMITTED, FIRST_FRAME_OUTPUT_VERIFIED,
-        FIRST_FRAME_PRESENTED, RENDERER_READY, FAILED, RELEASED
+        FRAMEBUFFERS_READY, FIRST_VALID_FRAME_SUBMITTED, SURFACE_OUTPUT_VERIFYING,
+        FIRST_FRAME_OUTPUT_VERIFIED, FIRST_FRAME_PRESENTED, RENDERER_READY, FAILED, RELEASED
     }
 
     /** R06-A §04.4: honest evidence levels; never fabricate a higher level than actually obtained. */
@@ -287,13 +287,23 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         readyStage = ReadyStage.FRAMEBUFFERS_READY
     }
 
+    /** R06-F (F01): mark PixelCopy verification actively running on the submitted frame. */
+    fun markOutputVerifying() {
+        if (!firstFrameSubmitted || firstFrameOutputVerified) return
+        if (readyStage == ReadyStage.FIRST_VALID_FRAME_SUBMITTED) {
+            readyStage = ReadyStage.SURFACE_OUTPUT_VERIFYING
+        }
+    }
+
     /** R06-A: called by the host when a real display/present event is observable; never from draw. */
     fun markOutputVerified(level: OutputEvidenceLevel) {
         if (!firstFrameSubmitted) return
         if (level.ordinal > outputEvidenceLevel.ordinal) outputEvidenceLevel = level
-        if (level != OutputEvidenceLevel.NONE && !firstFrameOutputVerified) {
+        if (level.ordinal >= OutputEvidenceLevel.SURFACE_OUTPUT_VERIFIED.ordinal && !firstFrameOutputVerified) {
             firstFrameOutputVerified = true
-            if (readyStage == ReadyStage.FIRST_VALID_FRAME_SUBMITTED) {
+            if (readyStage == ReadyStage.FIRST_VALID_FRAME_SUBMITTED ||
+                readyStage == ReadyStage.SURFACE_OUTPUT_VERIFYING
+            ) {
                 readyStage = ReadyStage.FIRST_FRAME_OUTPUT_VERIFIED
             }
         }
@@ -357,53 +367,94 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         passOrder.add("P02_UNIFORMS")
 
         // ---- Scene pass into the real depth-texture FBO ----
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, depthFbo?.framebuffer ?: 0)
+        val sceneFbo = depthFbo?.takeIf { it.complete && it.depthTex != 0 }
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, sceneFbo?.framebuffer ?: 0)
         GLES30.glViewport(0, 0, width, height)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
 
+        // Drain pre-draw GL errors so pass success reflects THIS pass's draw calls.
+        while (GLES30.glGetError() != GLES30.GL_NO_ERROR) { /* drain */ }
+
         val floorProgram = when {
             debugMode == DebugMode.CAUSTICS_ONLY -> causticsProgram
-            opticsEnabled && debugMode !in DEBUG_2D -> causticsProgram
+            opticsEnabled && debugMode !in DEBUG_2D && debugMode != DebugMode.OPTICS_ONLY -> causticsProgram
             else -> neutralProgram
         }
         val floorDrawStart = System.nanoTime()
-        floorGpu?.let { drawFloor(it, floorProgram, timeSeconds, neutralBase = FLOOR_COLOR) }
+        val floorDrawn = floorGpu?.let { mesh ->
+            if (floorProgram != 0 && mesh.indexCount > 0) {
+                drawFloor(mesh, floorProgram, timeSeconds, neutralBase = FLOOR_COLOR)
+                GLES30.glGetError() == GLES30.GL_NO_ERROR
+            } else false
+        } ?: false
         profiler.onCpuSubmitPass((System.nanoTime() - floorDrawStart) / 1_000_000f)
-        passOrder.add("P03_FLOOR_WORLD_CAUSTICS")
+        if (floorDrawn && sceneFbo != null) {
+            passOrder.add("FLOOR_GEOMETRY")
+            if (floorProgram == causticsProgram && causticsProgram != 0) {
+                passOrder.add("CAUSTICS")
+            }
+        }
 
-        val useOptics = opticsEnabled && debugMode !in (DEBUG_2D + DebugMode.CAUSTICS_ONLY)
+        val useOptics = opticsEnabled && debugMode !in (DEBUG_2D + DebugMode.CAUSTICS_ONLY + DebugMode.VOLUME_LIGHT_ONLY)
         val surfaceProgram = if (useOptics) surfaceOpticsProgram else neutralProgram
         val surfaceDrawStart = System.nanoTime()
-        surfaceGpu?.let { drawSurface(it, surfaceProgram, timeSeconds, useOptics = useOptics, neutralBase = SURFACE_COLOR) }
+        val surfaceDrawn = surfaceGpu?.let { mesh ->
+            if (surfaceProgram != 0 && mesh.indexCount > 0) {
+                drawSurface(mesh, surfaceProgram, timeSeconds, useOptics = useOptics, neutralBase = SURFACE_COLOR)
+                GLES30.glGetError() == GLES30.GL_NO_ERROR
+            } else false
+        } ?: false
         profiler.onCpuSubmitPass((System.nanoTime() - surfaceDrawStart) / 1_000_000f)
-        passOrder.add("P03B_SURFACE_OPTICS")
+        if (surfaceDrawn && sceneFbo != null) {
+            passOrder.add("SURFACE_GEOMETRY")
+            if (useOptics && surfaceProgram == surfaceOpticsProgram) {
+                passOrder.add("SURFACE_OPTICS")
+            }
+        }
+
+        if (sceneFbo != null && floorDrawn && surfaceDrawn) {
+            passOrder.add("SCENE_DEPTH_FBO")
+        }
 
         // ---- C07: transparent bubbles are drawn INTO the shared Scene FBO so they depth-test
         // against the REAL scene depth written by floor/surface (never against an empty default
         // framebuffer depth). This is the recommended "shared Scene Depth Final FBO" graph. ----
-        if (bubblesEnabled && scene.bubblesEnabled && debugMode !in DEBUG_2D) {
+        if (bubblesEnabled && scene.bubblesEnabled &&
+            debugMode !in (DEBUG_2D + DebugMode.CAUSTICS_ONLY + DebugMode.VOLUME_LIGHT_ONLY) &&
+            sceneFbo != null
+        ) {
             drawBubbles(timeSeconds, depthFbo?.framebuffer ?: 0)
         }
 
         // ---- Present the fully shaded scene color (now including correctly occluded bubbles) ----
         // R05-B04: blit the shaded scene color instead of re-drawing geometry a second time.
-        if (depthFbo != null) {
-            GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, depthFbo!!.framebuffer)
+        // R06-F (F05): Present Blit is NEVER counted as water_body_scene_fbo or any 3D geometry layer.
+        if (debugMode == DebugMode.VOLUME_LIGHT_ONLY) {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            GLES30.glViewport(0, 0, width, height)
+            GLES30.glClearColor(0f, 0f, 0f, 1f)
+            GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+            GLES30.glClearColor(0.34f, 0.83f, 0.94f, 1f)
+        } else if (sceneFbo != null) {
+            GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, sceneFbo.framebuffer)
             GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, 0)
             GLES30.glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GLES30.GL_COLOR_BUFFER_BIT, GLES30.GL_NEAREST)
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-            passOrder.add("P04_PRESENT_BLIT")
+            passOrder.add("PRESENT_BLIT")
         }
 
         // ---- Volumetric pass (real depth texture, single-scattering integral, depth-aware composite) ----
-        if (volumetricEnabled && scene.volumetricEnabled && debugMode !in (DEBUG_2D + DebugMode.CAUSTICS_ONLY)) {
+        if (volumetricEnabled && scene.volumetricEnabled &&
+            debugMode !in (DEBUG_2D + DebugMode.CAUSTICS_ONLY + DebugMode.OPTICS_ONLY)
+        ) {
             drawVolumetric(timeSeconds, width, height)
         }
 
         if (debugMode == DebugMode.WIREFRAME) drawWireframe(timeSeconds)
         if (debugMode == DebugMode.OPTICS_ONLY) passOrder.add("PASS_PREVIEW_OPTICS_ONLY")
         if (debugMode == DebugMode.CAUSTICS_ONLY) passOrder.add("PASS_PREVIEW_CAUSTICS_ONLY")
+        if (debugMode == DebugMode.VOLUME_LIGHT_ONLY) passOrder.add("PASS_PREVIEW_VOLUME_LIGHT_ONLY")
 
         lastCpuSubmitMs = (System.nanoTime() - cpuStart) / 1_000_000f
         profiler.onCpuSubmitFrame(lastCpuSubmitMs)
@@ -680,9 +731,12 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
 
     /** Volumetric ray march into a REAL low-res depth-texture FBO, then depth-aware composite. */
     private fun drawVolumetric(t: Float, width: Int, height: Int) {
-        val vf = volumetricFbo ?: return
-        val sceneDepth = depthFbo?.depthTex ?: return // B03: real depth texture, never color proxy
+        val vf = volumetricFbo?.takeIf { it.complete && it.colorTex != 0 } ?: return
+        val sceneDepth = depthFbo?.takeIf { it.complete && it.depthTex != 0 }?.depthTex ?: return // B03: real depth texture, never color proxy
         val p = volumetricProgram
+        val compProg = compositeProgram
+        if (p == 0 || compProg == 0) return
+
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, vf.framebuffer)
         GLES30.glViewport(0, 0, vf.width, vf.height)
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
@@ -710,6 +764,10 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
         gpuTimer.endIfAvailable()
         gpuTimer.pollInto(profiler)
+        val volOk = GLES30.glGetError() == GLES30.GL_NO_ERROR
+        if (volOk) {
+            passOrder.add("VOLUMETRIC_LIGHT")
+        }
 
         // Pass B: depth-aware composite (real full-res depth guides the upsample weights).
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
@@ -718,15 +776,18 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE)
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
         compositeAdditive(vf.colorTex, scene.volumetricStrength, sceneDepth)
+        val compOk = GLES30.glGetError() == GLES30.GL_NO_ERROR
         GLES30.glDisable(GLES30.GL_BLEND)
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
-        passOrder.add("P08_VOLUMETRIC_LOWRES_${currentFbContract.width}x${currentFbContract.height}")
-        passOrder.add("P09_DEPTH_AWARE_UPSAMPLE")
+        if (volOk && compOk) {
+            passOrder.add("DEPTH_AWARE_COMPOSITE")
+        }
     }
 
     /** Additive depth-aware composite: low-res scatter upsampled with full-res depth-edge weights. */
     private fun compositeAdditive(tex: Int, intensity: Float, sceneDepth: Int) {
         val p = compositeProgram
+        if (p == 0 || tex == 0 || sceneDepth == 0) return
         GLES30.glUseProgram(p)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex)
@@ -754,12 +815,13 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
      */
     private fun drawBubbles(t: Float, targetFbo: Int) {
         val bg = bubbleGpu ?: return
+        val p = bubbleProgram
+        if (p == 0 || targetFbo == 0) return
         val data = bubbles.instanceData(scene.camera)
         if (data.isEmpty()) return
         res.updateBubbleInstances(bg, data)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, targetFbo)
         GLES30.glViewport(0, 0, surfaceWidth, surfaceHeight)
-        val p = bubbleProgram
         GLES30.glUseProgram(p)
         uMat4(p, "uViewProj", scene.camera.viewProjectionArray())
         val v = scene.camera.view.data
@@ -776,7 +838,9 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         GLES30.glBindVertexArray(0)
         GLES30.glDepthMask(true)
         GLES30.glDisable(GLES30.GL_BLEND)
-        passOrder.add("P05_BUBBLES_INSTANCED_SCENE_DEPTH_${data.size / 5}")
+        if (GLES30.glGetError() == GLES30.GL_NO_ERROR) {
+            passOrder.add("BUBBLES_3D")
+        }
     }
 
     private fun effectiveDebugCode(): Int = when (debugMode) {
@@ -863,20 +927,35 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
     )
 
     /**
-     * R06-E §05/§07: honest, GL-thread-derived report of which real 3D layers this frame actually
-     * executed. Derived ONLY from the executed pass list — never a fixed "all present" assertion.
-     * On a no-GPU / not-yet-rendered snapshot the pass list is empty and every flag is false.
+     * R06-E §05/§07 & R06-F (F05): honest, GL-thread-derived report of which real 3D layers this
+     * frame actually executed. Derived ONLY from the executed pass list — never a fixed "all present"
+     * assertion. PRESENT_BLIT never counts as water_body_scene_fbo or any geometry layer.
      */
     fun independentLayerReport(): Map<String, Any> {
         val p = passOrder.toList()
-        val has = { prefix: String -> p.any { it.startsWith(prefix) } }
+        val hasExact = { tag: String -> p.contains(tag) }
+        val surface = hasExact("SURFACE_GEOMETRY")
+        val floor = hasExact("FLOOR_GEOMETRY")
+        val caustics = hasExact("CAUSTICS")
+        val sceneFbo = hasExact("SCENE_DEPTH_FBO") && surface && floor
+        val bubbles3d = hasExact("BUBBLES_3D")
+        val volumetric = hasExact("VOLUMETRIC_LIGHT")
+        val composite = hasExact("DEPTH_AWARE_COMPOSITE")
         return mapOf(
-            "surface_layer" to has("P03B"),
-            "floor_world_caustics_layer" to has("P03_"),
-            "water_body_scene_fbo" to has("P04"),
-            "bubbles_3d_layer" to has("P05"),
-            "volumetric_light_layer" to has("P08"),
-            "depth_aware_composite" to has("P09"),
+            "surface_layer" to surface,
+            "floor_layer" to floor,
+            "caustics_layer" to caustics,
+            "floor_world_caustics_layer" to (floor && caustics),
+            "water_body_scene_fbo" to sceneFbo,
+            "bubbles_3d_layer" to bubbles3d,
+            "volumetric_light_layer" to volumetric,
+            "depth_aware_composite" to composite,
+            "SURFACE_GEOMETRY" to surface,
+            "FLOOR_GEOMETRY" to floor,
+            "CAUSTICS" to caustics,
+            "BUBBLES_3D" to bubbles3d,
+            "VOLUMETRIC_LIGHT" to volumetric,
+            "DEPTH_AWARE_COMPOSITE" to composite,
             "static_plate_sampled" to false, // V2 render graph binds no bitmap; analytic shaders only
             "basis" to "executed_pass_list_GL_thread",
             "executed_passes" to p,
@@ -963,6 +1042,12 @@ class WaterScene3DRenderer(val scene: WaterScene3D) {
         volumetricScale = 0.5f
         profiler.resetWindow()
         effectiveQualityParams = emptyMap()
+        if (canRender) {
+            firstValidFrameDrawn = false
+            firstFrameOutputVerified = false
+            outputEvidenceLevel = OutputEvidenceLevel.NONE
+            readyStage = ReadyStage.FRAMEBUFFERS_READY
+        }
     }
 
     companion object {

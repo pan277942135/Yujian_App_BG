@@ -301,11 +301,133 @@ object EvidenceZipExporterV2 {
         return Result(outFile, sha256(bytes), entries.size + binaryEntries.size, outFile.length())
     }
 
+    data class G12GateDecision(
+        val status: String,
+        val reason: String,
+        val technicalChecksPassed: Boolean,
+    )
+
+    private val canonical6Layers = listOf(
+        "SURFACE_GEOMETRY",
+        "FLOOR_GEOMETRY",
+        "CAUSTICS",
+        "BUBBLES_3D",
+        "VOLUMETRIC_LIGHT",
+        "DEPTH_AWARE_COMPOSITE",
+    )
+
+    private val legacy6Layers = listOf(
+        "surface_layer",
+        "floor_world_caustics_layer",
+        "water_body_scene_fbo",
+        "bubbles_3d_layer",
+        "volumetric_light_layer",
+        "depth_aware_composite",
+    )
+
+    fun evaluateG12Gate(
+        snapshot: EvidenceRuntimeSnapshot,
+        v2Presented: Boolean,
+        validPure3dPng: Boolean,
+        pure3dInvalidReason: String?,
+        manifestShotMeta: Map<String, Map<*, *>> = extractShotMetadataMap(snapshot.captureManifest),
+    ): G12GateDecision {
+        val layerReport = snapshot.independentLayerReport
+        val texReport = snapshot.textureSourceReport
+
+        // Explicit violation of zero-static-plate contract -> FAILED immediately.
+        if (layerReport["static_plate_sampled"] == true ||
+            (texReport.isNotEmpty() && texReport["static_background_image"] != "NOT_SAMPLED")
+        ) {
+            return G12GateDecision("FAILED", "STATIC_PLATE_SAMPLED_IN_V2_COMPOSITION", false)
+        }
+        if (snapshot.staticBackgroundParticipation == "NONE_V2_EXCLUSIVE" && snapshot.v1HostMounted) {
+            return G12GateDecision("FAILED", "V1_HOST_MOUNTED_UNDER_NONE_V2_EXCLUSIVE", false)
+        }
+        if (snapshot.staticBackgroundMode == "STATIC_BACKGROUND_DISABLED" && snapshot.v1HostMounted) {
+            return G12GateDecision("FAILED", "V1_HOST_MOUNTED_UNDER_STATIC_BACKGROUND_DISABLED", false)
+        }
+
+        // Startup guard / compat fallback / master compare / V1 primary tab are not pure-3D runs.
+        if (snapshot.staticBackgroundParticipation !in setOf("NONE_V2_EXCLUSIVE", "DISABLED_DIAGNOSTIC")) {
+            return G12GateDecision("NOT_RUN", "PARTICIPATION_${snapshot.staticBackgroundParticipation}_NOT_PURE_3D", false)
+        }
+
+        // Pure-3D screenshot validation (F05): invalid/clear-color-only PNG -> FAILED; absent -> NOT_RUN.
+        val pureShotName = snapshot.independentCaptureShot
+        val rawPurePng = snapshot.capturedPngs[pureShotName]
+        val pureShotMeta = manifestShotMeta[pureShotName]
+        val recordedShotStatus = pureShotMeta?.get("status") as? String
+        if (rawPurePng == null) {
+            return if (recordedShotStatus == "INVALID_IMAGE" || pure3dInvalidReason != null) {
+                G12GateDecision("FAILED", "PURE_3D_SCREENSHOT_INVALID: ${pure3dInvalidReason ?: pureShotMeta?.get("reason")}", false)
+            } else {
+                G12GateDecision("NOT_RUN", "PURE_3D_SCREENSHOT_NOT_CAPTURED", false)
+            }
+        }
+        if (!validPure3dPng) {
+            return G12GateDecision("FAILED", "PURE_3D_SCREENSHOT_REJECTED: ${pure3dInvalidReason ?: "INVALID_IMAGE"}", false)
+        }
+
+        // Host / context / diagnostic identity consistency check.
+        val diagGen = snapshot.diagnostic.generation
+        if (snapshot.contextGeneration <= 0 || snapshot.surfaceGeneration <= 0 ||
+            snapshot.frameId <= 0L || diagGen != snapshot.contextGeneration
+        ) {
+            return G12GateDecision(
+                "FAILED",
+                "IDENTITY_MISMATCH_ctx=${snapshot.contextGeneration}_diag=${diagGen}_frame=${snapshot.frameId}",
+                false,
+            )
+        }
+        if (pureShotMeta != null) {
+            val shotCtx = (pureShotMeta["context_generation"] as? Number)?.toInt() ?: snapshot.contextGeneration
+            val shotHost = (pureShotMeta["host_instance_id"] as? Number)?.toLong() ?: snapshot.hostInstanceId
+            if (shotCtx != snapshot.contextGeneration ||
+                (shotHost > 0L && snapshot.hostInstanceId > 0L && shotHost != snapshot.hostInstanceId)
+            ) {
+                return G12GateDecision(
+                    "FAILED",
+                    "SCREENSHOT_IDENTITY_MISMATCH_shotCtx=${shotCtx}_snapCtx=${snapshot.contextGeneration}_shotHost=${shotHost}_snapHost=${snapshot.hostInstanceId}",
+                    false,
+                )
+            }
+        }
+
+        // All 6 real 3D passes must be recorded from actual GL draw calls.
+        val canonicalCount = canonical6Layers.count { layerReport[it] == true }
+        val legacyCount = legacy6Layers.count { layerReport[it] == true }
+        if (!v2Presented || canonicalCount < canonical6Layers.size || legacyCount < legacy6Layers.size) {
+            return G12GateDecision(
+                "FAILED",
+                "INCOMPLETE_3D_LAYERS_canonical=${canonicalCount}/6_legacy=${legacyCount}/6_v2Presented=$v2Presented",
+                false,
+            )
+        }
+
+        val visualApproved = snapshot.captureManifest["g12_device_visual_approved"] == true
+        return if (visualApproved) {
+            G12GateDecision("PASS", "ALL_6_3D_LAYERS_PURE_3D_SCREENSHOT_AND_DEVICE_VISUAL_APPROVED", true)
+        } else {
+            G12GateDecision("PENDING_REVIEW", "TECHNICAL_PURE_3D_VERIFIED_AWAITING_DEVICE_VISUAL_REVIEW", true)
+        }
+    }
+
+    private fun extractShotMetadataMap(captureManifest: Map<String, Any>): Map<String, Map<*, *>> {
+        val raw = captureManifest["shots"] as? List<*> ?: return emptyMap()
+        val out = LinkedHashMap<String, Map<*, *>>()
+        raw.forEach { item ->
+            val m = item as? Map<*, *> ?: return@forEach
+            val name = (m["name"] as? String) ?: (m["shot"] as? String) ?: return@forEach
+            out[name] = m
+        }
+        return out
+    }
+
     /**
-     * R06-D (C10/C11): production export path. Accepts ONLY an immutable [EvidenceRuntimeSnapshot]
-     * captured on the GL thread — no mutable scene/renderer/profiler/quality crosses into export.
-     * All JSON/text is built from snapshot fields sharing one generation/frame/seed. Real PNG bytes
-     * (if any) come from the C11 capture controller; missing shots get honest .missing.json sidecars.
+     * R06-D (C10/C11) & R06-F (F04/F05): production export path. Accepts ONLY an immutable
+     * [EvidenceRuntimeSnapshot] captured on the GL thread — no mutable scene/renderer/profiler/quality
+     * crosses into export. Real PNG bytes are decoded and validated via [SurfaceOutputImageValidator].
      */
     fun exportImmutable(
         context: Context,
@@ -321,7 +443,9 @@ object EvidenceZipExporterV2 {
         val entries = LinkedHashMap<String, String>()
         val binary = LinkedHashMap<String, ByteArray>()
         val d = snapshot.diagnostic
-        val v2Presented = snapshot.readyStage == "RENDERER_READY" || snapshot.readyStage == "FIRST_FRAME_PRESENTED" ||
+        val v2Presented = snapshot.readyStage == "RENDERER_READY" ||
+            snapshot.readyStage == "FIRST_FRAME_PRESENTED" ||
+            snapshot.readyStage == "FIRST_FRAME_OUTPUT_VERIFIED" ||
             snapshot.firstFrameOutputVerified()
 
         entries["00_BUILD_IDENTITY/build_identity.json"] = JSONObject().apply {
@@ -358,6 +482,7 @@ object EvidenceZipExporterV2 {
         entries["03_SCENE/camera_matrices.json"] = JSONObject(snapshot.cameraMatrices).toString(2)
         entries["03_SCENE/optical_parameters.json"] = JSONObject(snapshot.opticalConfig).toString(2)
         entries["03_SCENE/mesh_statistics.json"] = JSONObject().apply {
+            put("host_instance_id", snapshot.hostInstanceId)
             put("context_generation", snapshot.contextGeneration)
             put("ready_stage", snapshot.readyStage)
             put("can_render", d.canRender)
@@ -371,6 +496,7 @@ object EvidenceZipExporterV2 {
             put("actual_renderer_path", snapshot.actualRenderer)
             put("ready_stage", snapshot.readyStage)
             put("output_evidence_level", snapshot.outputEvidenceLevel)
+            put("host_instance_id", snapshot.hostInstanceId)
             put("context_generation", snapshot.contextGeneration)
             put("surface_generation", snapshot.surfaceGeneration)
             put("frame_id", snapshot.frameId)
@@ -382,13 +508,10 @@ object EvidenceZipExporterV2 {
         entries["04_RENDER_GRAPH/uniform_binding_errors.json"] = JSONObject().put("errors", d.uniformBindingErrors).toString(2)
         entries["04_RENDER_GRAPH/effective_parameters.json"] = JSONObject(snapshot.effectiveParameters).toString(2)
 
-        // R06-E (§01-§07): static-background independence. All values come from the single immutable
-        // snapshot; the layer/texture reports are derived from the GL-thread executed pass list, never
-        // hardcoded PASS. No static plate is ever counted as a 3D layer.
         val layerReport = snapshot.independentLayerReport
-        val all3dLayers = listOf("surface_layer", "floor_world_caustics_layer", "water_body_scene_fbo",
-            "bubbles_3d_layer", "volumetric_light_layer", "depth_aware_composite")
-        val executed3dLayers = all3dLayers.count { layerReport[it] == true }
+        val executedLegacyLayers = legacy6Layers.count { layerReport[it] == true }
+        val executedCanonicalLayers = canonical6Layers.count { layerReport[it] == true }
+        val executed3dLayers = minOf(executedLegacyLayers, executedCanonicalLayers)
         entries["04_RENDER_GRAPH/static_background_independence.json"] = JSONObject().apply {
             put("static_background_mode", snapshot.staticBackgroundMode)
             put("static_background_participation", snapshot.staticBackgroundParticipation)
@@ -396,49 +519,87 @@ object EvidenceZipExporterV2 {
             put("actual_renderer", snapshot.actualRenderer)
             put("independent_3d_output_shot", snapshot.independentCaptureShot)
             put("independent_3d_layers_executed", executed3dLayers)
-            put("independent_3d_layers_required", all3dLayers.size)
-            put("independent_3d_complete", executed3dLayers == all3dLayers.size)
+            put("independent_3d_layers_required", canonical6Layers.size)
+            put("independent_3d_complete", executed3dLayers == canonical6Layers.size)
             put("layer_detail", JSONObject(layerReport))
             put("texture_sources", JSONObject(snapshot.textureSourceReport))
             put("policy", "V2 final composition never samples master/clean-plate/static image; V1 only for startup guard, compat fallback, master compare; static plate never fills a missing 3D layer.")
             put("basis", "immutable GL-thread snapshot + executed pass list")
         }.toString(2)
 
-        val standardShots = listOf(
-            "01_ORIGINAL_MASTER", "02_TAB01_V1", "03_TAB02_V1", "04_TAB03_V1",
-            "05_TAB03_V2_DEFAULT", "06_TAB03_V2_STATIC", "07_TAB03_V2_NO_PARTICLES",
-            "08_TAB03_V2_NO_VOLUME_LIGHT", "09_TAB03_V2_WIREFRAME", "10_TAB03_V2_DEPTH",
-            "11_TAB03_V2_NORMAL", "12_TAB03_V2_CAMERA_LEFT", "13_TAB03_V2_CAMERA_RIGHT",
-            "14_TAB03_V2_CAUSTICS_ONLY", "15_TAB03_V2_VOLUME_LIGHT_ONLY",
-        )
-        val validity = snapshot.validatePngs()
+        val standardShots = EvidenceCaptureController.STANDARD_SHOTS.map { it.name }
+        val manifestShotMeta = extractShotMetadataMap(snapshot.captureManifest)
         val manifestArr = org.json.JSONArray()
+        var validPure3dPng = false
+        var pure3dInvalidReason: String? = null
+        var invalidCount = 0
+
         standardShots.forEach { name ->
             val bytes = snapshot.capturedPngs[name]
-            if (bytes != null && validity[name] == true && isPng(bytes)) {
+            val shotMeta = manifestShotMeta[name]
+            val profile = com.yujian.ai.backgrounddemo.scene3d.gl.SurfaceOutputImageValidator.profileForShot(name)
+            val vr = if (bytes != null) {
+                com.yujian.ai.backgrounddemo.scene3d.gl.SurfaceOutputImageValidator.validatePngBytes(
+                    pngBytes = bytes,
+                    profile = profile,
+                )
+            } else null
+
+            if (bytes != null && vr?.valid == true) {
                 binary["05_VISUAL_CAPTURE/$name.png"] = bytes
+                if (name == snapshot.independentCaptureShot) validPure3dPng = true
                 manifestArr.put(JSONObject().apply {
                     put("shot", name); put("status", "CAPTURED"); put("png_bytes", bytes.size)
+                    put("width", vr.width); put("height", vr.height)
                     put("source", "GPU_READBACK_OR_PIXELCOPY")
-                    put("frame_id", snapshot.frameId); put("seed", snapshot.seed)
+                    put("reason", vr.reason)
+                    put("host_instance_id", (shotMeta?.get("host_instance_id") as? Number)?.toLong() ?: snapshot.hostInstanceId)
+                    put("context_generation", (shotMeta?.get("context_generation") as? Number)?.toInt() ?: snapshot.contextGeneration)
+                    put("surface_generation", (shotMeta?.get("surface_generation") as? Number)?.toInt() ?: snapshot.surfaceGeneration)
+                    put("frame_id", (shotMeta?.get("frame_id") as? Number)?.toLong() ?: snapshot.frameId)
+                    put("seed", snapshot.seed)
                     put("sha256", sha256(bytes))
                 })
             } else {
+                val recordedStatus = shotMeta?.get("status") as? String
+                val status = when {
+                    vr != null -> "INVALID_IMAGE"
+                    recordedStatus == "INVALID_IMAGE" -> "INVALID_IMAGE"
+                    else -> "NOT_CAPTURED"
+                }
+                if (status == "INVALID_IMAGE") invalidCount++
+                val reason = vr?.reason
+                    ?: (shotMeta?.get("reason") as? String)
+                    ?: "NO_GPU_RUNTIME_CAPTURE_IN_THIS_SESSION"
+                if (name == snapshot.independentCaptureShot && status == "INVALID_IMAGE") {
+                    pure3dInvalidReason = reason
+                }
                 entries["05_VISUAL_CAPTURE/$name.missing.json"] = JSONObject().apply {
-                    put("shot", name); put("status", "NOT_CAPTURED")
-                    put("reason", if (bytes != null && validity[name] == false) "CAPTURED_BYTES_NOT_PNG" else "NO_GPU_RUNTIME_CAPTURE_IN_THIS_SESSION")
+                    put("shot", name)
+                    put("status", status)
+                    put("reason", reason)
+                    put("width", vr?.width ?: ((shotMeta?.get("width") as? Number)?.toInt() ?: 0))
+                    put("height", vr?.height ?: ((shotMeta?.get("height") as? Number)?.toInt() ?: 0))
                 }.toString(2)
-                manifestArr.put(JSONObject().put("shot", name).put("status", "NOT_CAPTURED"))
+                manifestArr.put(JSONObject().apply {
+                    put("shot", name)
+                    put("status", status)
+                    put("reason", reason)
+                })
             }
         }
-        entries["05_VISUAL_CAPTURE/capture_manifest.json"] = JSONObject().apply {
-            put("expected_standard_shots", 15)
-            put("captured_count", standardShots.count { binary.containsKey("05_VISUAL_CAPTURE/$it.png") })
-            put("capture_method", snapshot.captureManifest.getOrElse("method") { "NONE" })
-            put("independent_3d_output_shot", snapshot.independentCaptureShot)
-            put("independent_3d_output_is_pure_3d", !snapshot.v1HostMounted &&
-                snapshot.staticBackgroundParticipation == "DISABLED_DIAGNOSTIC" ||
+        val pure3dFlag = !snapshot.v1HostMounted &&
+            (snapshot.staticBackgroundParticipation == "DISABLED_DIAGNOSTIC" ||
                 snapshot.staticBackgroundParticipation == "NONE_V2_EXCLUSIVE")
+        entries["05_VISUAL_CAPTURE/capture_manifest.json"] = JSONObject().apply {
+            put("expected_standard_shots", standardShots.size)
+            put("captured_count", standardShots.count { binary.containsKey("05_VISUAL_CAPTURE/$it.png") })
+            put("invalid_count", invalidCount)
+            put("capture_method", snapshot.captureManifest.getOrElse("method") { "NONE" })
+            put("host_instance_id", snapshot.hostInstanceId)
+            put("context_generation", snapshot.contextGeneration)
+            put("independent_3d_output_shot", snapshot.independentCaptureShot)
+            put("independent_3d_output_is_pure_3d", pure3dFlag)
             put("shots", manifestArr)
         }.toString(2)
 
@@ -459,7 +620,9 @@ object EvidenceZipExporterV2 {
             put("unit_test_count", if (unitTestCount >= 0) unitTestCount else JSONObject.NULL)
         }.toString(2)
         entries["07_TESTS/lifecycle_result.json"] = JSONObject().apply {
-            put("context_generation", snapshot.contextGeneration); put("release", "GL-thread queued")
+            put("host_instance_id", snapshot.hostInstanceId)
+            put("context_generation", snapshot.contextGeneration)
+            put("release", "GL-thread queued; idempotent single RELEASED event")
         }.toString(2)
 
         entries["08_LOGS/renderer.log"] = recorder.jsonlSnapshot().joinToString("\n").ifEmpty { "NO_ENTRIES" }
@@ -473,20 +636,28 @@ object EvidenceZipExporterV2 {
         val g01 = gate("NOT_RUN", "01_SOURCE_LOCK (asset SHA check requires loaded manifest in-app)")
         val g02 = gate("PASS", "02_DEVICE/device_info.json")
         val g03 = gate(if (v2Presented) "PENDING_REVIEW" else "NOT_RUN", "04_RENDER_GRAPH/actual_render_path.json")
-        val g04 = gate("UNAVAILABLE", "02_DEVICE/gpu_capabilities.json (glGetString, capability != runtime)")
+        val g04 = gate(
+            if (snapshot.gpuCapabilities.isNotEmpty() && snapshot.gpuCapabilities["gpu_vendor"] != "UNAVAILABLE" &&
+                snapshot.gpuCapabilities["status"] != "NOT_CAPTURED"
+            ) "PENDING_REVIEW" else "UNAVAILABLE",
+            "02_DEVICE/gpu_capabilities.json (glGetString, capability != runtime)",
+        )
         val g05g09 = gate(if (v2Presented) "PENDING_REVIEW" else "NOT_RUN", "real GPU geometry/optics/occlusion needs device")
         val g10g11 = gate("NOT_RUN", "HUAWEI CMS-AL20 physical device + user visual acceptance")
+        val g12Decision = evaluateG12Gate(snapshot, v2Presented, validPure3dPng, pure3dInvalidReason, manifestShotMeta)
         entries["09_ACCEPTANCE/gate_results.json"] = JSONObject().apply {
             put("G00_BUILD_IDENTITY", g00); put("G01_ASSET_BASELINE", g01); put("G02_DEVICE", g02)
             put("G03_REAL_3D_GEOMETRY", g03); put("G04_GPU_RUNTIME", g04)
             put("G05_OPTICS", g05g09); put("G06_ASPECT_RATIOS", g05g09); put("G07_V1_REGRESSION", g05g09)
             put("G08_CONSOLE_EVIDENCE", g00); put("G09_EXACT_HEAD_CI", g00); put("G10_HUAWEI_PERF", g10g11)
             put("G11_USER_VISUAL", g10g11)
-            put("G12_STATIC_BACKGROUND_INDEPENDENCE", gate(
-                if (v2Presented && executed3dLayers == all3dLayers.size &&
-                    snapshot.staticBackgroundParticipation in setOf("NONE_V2_EXCLUSIVE", "DISABLED_DIAGNOSTIC"))
-                    "PENDING_REVIEW" else "NOT_RUN",
-                "04_RENDER_GRAPH/static_background_independence.json; layer+texture reports from GL thread"))
+            put(
+                "G12_STATIC_BACKGROUND_INDEPENDENCE",
+                gate(
+                    g12Decision.status,
+                    "04_RENDER_GRAPH/static_background_independence.json; reason=${g12Decision.reason}",
+                ),
+            )
             put("policy", "Separate gates; no capability-as-runtime, no empty-sample PASS")
         }.toString(2)
         entries["09_ACCEPTANCE/known_issues.md"] = KNOWN_ISSUES

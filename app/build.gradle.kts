@@ -21,20 +21,36 @@ android {
 
     // B13: real build identity — injected from git/CI env, never hardcoded V1 placeholders.
     // CI may override via -PsourceCommitSha / -PbuildId / env; absent that, derive from live git.
-    fun gitValue(vararg args: String): String = try {
-      providers.exec { commandLine("git", *args) }.standardOutput.asText.get().trim()
-    } catch (t: Exception) { "UNAVAILABLE" }
+    fun gitValue(vararg args: String): String {
+      if (!rootProject.file(".git").exists()) return "UNAVAILABLE"
+      return try {
+        val output = providers.exec {
+          commandLine("git", *args)
+          isIgnoreExitValue = true
+        }
+        if (output.result.get().exitValue == 0) {
+          output.standardOutput.asText.get().trim().ifEmpty { "UNAVAILABLE" }
+        } else {
+          "UNAVAILABLE"
+        }
+      } catch (_: Exception) {
+        "UNAVAILABLE"
+      }
+    }
     val sourceSha = (findProperty("sourceCommitSha") as String?)
       ?: System.getenv("SOURCE_COMMIT_SHA")
+      ?: System.getenv("GITHUB_SHA")
       ?: gitValue("rev-parse", "HEAD")
     val sourceBranch = (findProperty("sourceBranch") as String?)
       ?: System.getenv("SOURCE_BRANCH")
+      ?: System.getenv("GITHUB_REF_NAME")
       ?: gitValue("rev-parse", "--abbrev-ref", "HEAD")
     val upstreamMain = (findProperty("upstreamMainSha") as String?)
       ?: System.getenv("UPSTREAM_MAIN_SHA")
       ?: gitValue("rev-parse", "aebf881f4f43d03093f3f3d250617bd17576fb2c")
     val buildId = (findProperty("buildId") as String?)
       ?: System.getenv("BUILD_ID")
+      ?: System.getenv("GITHUB_RUN_ID")
       ?: "LOCAL_BUILD"
     val buildTime = System.getenv("BUILD_TIME") ?: "epoch_ms_${System.currentTimeMillis()}"
 

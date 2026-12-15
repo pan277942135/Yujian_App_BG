@@ -34,6 +34,8 @@ class WaterScene3D(
     var driftEnabled: Boolean = true
     var driftAmplitude: Float = 0.35f
     var driftFrequency: Float = 0.08f
+    @Volatile var captureCameraOffsetX: Float? = null
+    @Volatile var captureCameraPitchDeg: Float? = null
 
     /** Round02 shared optical parameters — consumed by surface optics, caustics, medium. */
     var detailNormalStrength: Float = 0.55f
@@ -98,6 +100,8 @@ class WaterScene3D(
         driftEnabled = true
         driftAmplitude = 0.35f
         driftFrequency = 0.08f
+        captureCameraOffsetX = null
+        captureCameraPitchDeg = null
         detailNormalStrength = 0.55f
         fresnelStrength = 1.0f
         refractionStrength = 0.65f
@@ -128,7 +132,11 @@ class WaterScene3D(
 
     fun updateScene(timeSeconds: Float, aspect: Float) {
         camera.setAspect(aspect)
-        if (driftEnabled) {
+        val overrideX = captureCameraOffsetX
+        val overridePitch = captureCameraPitchDeg
+        if (overrideX != null || overridePitch != null) {
+            camera.setDebugPose(offsetX = overrideX ?: 0f, pitchDeg = overridePitch ?: 0f)
+        } else if (driftEnabled) {
             val dx = sin(timeSeconds * driftFrequency * 2f * Math.PI.toFloat()) * driftAmplitude
             camera.setDebugPose(offsetX = dx, pitchDeg = sin(timeSeconds * driftFrequency * Math.PI.toFloat()) * 0.6f)
         } else {
